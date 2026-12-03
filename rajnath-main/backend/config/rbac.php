@@ -33,6 +33,8 @@ return [
         'support.view', 'support.handle', 'privacy.handle', 'privacy.approve',
         // AI
         'assistant.knowledge',
+        // WhatsApp inbox (read and answer customer chats); connection settings use providers.manage
+        'whatsapp.inbox',
         // Analytics: numbers, and the calculator history with names and birth details
         'analytics.view', 'tools.history',
     ],
@@ -45,7 +47,7 @@ return [
             'catalogue.view', 'catalogue.manage', 'customers.view', 'customers.restrict',
             'bookings.view', 'bookings.manage', 'practitioners.view', 'practitioners.review',
             'practitioners.manage', 'reports.review', 'suppliers.manage', 'support.view',
-            'support.handle', 'privacy.handle', 'assistant.knowledge', 'finance.view',
+            'support.handle', 'privacy.handle', 'assistant.knowledge', 'whatsapp.inbox', 'finance.view',
             'commission.propose', 'refunds.request', 'analytics.view', 'tools.history',
         ],
         'finance' => [
@@ -54,7 +56,7 @@ return [
         ],
         'support' => [
             'support.view', 'support.handle', 'customers.view', 'bookings.view', 'refunds.request',
-            'privacy.handle',
+            'privacy.handle', 'whatsapp.inbox',
         ],
         'content_author' => ['content.author', 'media.manage', 'catalogue.view'],
         'content_reviewer' => ['content.author', 'content.review', 'media.manage', 'catalogue.view'],

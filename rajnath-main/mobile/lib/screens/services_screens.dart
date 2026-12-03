@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../util/i18n.dart';
 import '../widgets/common.dart';
 import 'assistant_screen.dart';
+import 'consult_cta.dart';
 import 'purchase_screens.dart';
 import 'store_screens.dart';
 
@@ -166,6 +167,20 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
     if (ctx != null) Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 400), curve: Curves.easeOutCubic);
   }
 
+  /// "Book with 5% advance" or "Full payment at booking" under the options.
+  Widget _planNote(Object? plan) {
+    final p = plan is Map ? plan : const {};
+    final advance = p['type'] == 'advance';
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 4),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: advance ? Colors.green.shade50 : ArjColors.ivory100, borderRadius: BorderRadius.circular(12), border: Border.all(color: advance ? Colors.green.shade200 : ArjColors.gold200)),
+      child: Text(advance
+          ? tr('Book now with just {0}% advance. The balance is paid after your work is ready — for reports, after you see the preview.', ['${p['percent']}'])
+          : tr('Full payment at booking. Your consultation is confirmed as soon as the payment is received.')),
+    );
+  }
+
   Widget _steps(List items, {bool numbered = true}) => Column(children: [
         for (final (i, s) in items.indexed)
           Padding(
@@ -270,6 +285,7 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                                 ),
                         ),
                       ),
+                    if (priced) _planNote(o['payment_plan']),
                     if (steps.isNotEmpty) ...[const SectionTitle('How booking works'), _steps(steps)],
                     AskAiCard(state: state, page: 'service:$slug', question: 'Tell me about ${o['title']}: how it works, what I get and the price options.',
                         suggestions: const ['Which option should I choose?', 'How do I book it?']),
@@ -291,6 +307,8 @@ class _ServiceDetailScreenState extends State<ServiceDetailScreen> {
                       Text(tr('Our team will call you to confirm the time and fee.'), textAlign: TextAlign.center, style: TextStyle(color: ArjColors.ink600)),
                     ] else
                       TextButton(onPressed: () => widget._request(context, o), child: Text(tr('Have a question first? Send us a request'))),
+                    // Every service ends with "book a consultation with Acharya Ji", like the website.
+                    if (slug != ConsultCta.consultSlug) ConsultCta(state: state, text: 'Talk to Acharya Ji personally'),
                   ]),
                 ),
               ]),
@@ -328,7 +346,7 @@ extension on ServiceDetailScreen {
 
   /// Priced variant: slot booking (optionally via a team astrologer) or direct checkout.
   Future<void> _buy(BuildContext context, Map o, Map v) async {
-    if (!await ensureSignedIn(context, state, reason: 'Sign in to book and pay securely.') || !context.mounted) return;
+    if (!await ensureSignedIn(context, state, reason: 'Verify your mobile number with a one-time code to book.') || !context.mounted) return;
     final nav = Navigator.of(context);
     final title = '${o['title']}';
     if (!isSlotVariant(v)) {

@@ -26,6 +26,7 @@
             </div>
             <div class="border-t border-ink-200/60 p-4">
                 <p class="field-error mb-2" role="alert" x-show="error" x-text="error"></p>
+                @if (auth()->check())
                 <form class="flex items-end gap-2" @submit.prevent="send">
                     <div class="flex-1">
                         <label for="f-message" class="sr-only">{{ __('Your question') }}</label>
@@ -33,6 +34,9 @@
                     </div>
                     <button class="btn-gold" :disabled="cannotSend">{{ __('Send') }}</button>
                 </form>
+                @else
+                    <a href="{{ route('account.sign-in', ['next' => '/'.ltrim(request()->path(), '/')]) }}" class="btn-gold w-full">{{ __('Sign in with OTP to chat') }}</a>
+                @endif
                 <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-600">
                     <span>{{ \App\Domain\Assistant\Assistant::DISCLAIMER }}</span>
                     <span class="flex gap-2">
@@ -40,7 +44,7 @@
                         <a x-show="handoff" class="btn-outline min-h-9 px-3 text-xs" href="{{ $signedIn ? route('account.support.index') : route('contact') }}">{{ __('Talk to our team') }}</a>
                     </span>
                 </div>
-                @unless ($signedIn)<p class="mt-2 text-xs text-ink-600"><a href="{{ route('account.sign-in') }}">{{ __('Sign in') }}</a> {{ __('to ask more questions each day and to book from the chat.') }}</p>@endunless
+                @unless ($signedIn)<p class="mt-2 text-xs text-ink-600">{{ __('The assistant is for signed-in customers. Your mobile number is verified once with a one-time code.') }}</p>@endunless
             </div>
         </div>
     </section>

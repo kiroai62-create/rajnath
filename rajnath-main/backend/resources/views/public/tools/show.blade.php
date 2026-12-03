@@ -52,11 +52,12 @@
                     <x-ad place="result" class="mt-8" />
                     <div class="card mt-6 flex flex-wrap items-center justify-between gap-3 p-5">
                         <p class="text-sm">Want Acharya Ji to read this in detail?</p>
-                        <a href="{{ route('services.show', 'janma-kundali-reading') }}" class="btn-primary">Book a reading</a>
+                        <a href="{{ route('services.show', 'consultation-with-acharya-ji') }}" class="btn-primary">{{ __('Book consultation') }}</a>
                     </div>
                 @endif
                 @if ($r)<x-ask-ai class="mt-6" :q="'Explain my '.$title.' result in simple words. What does it mean for me?'" :label="__('Explain my result with AI')" :suggestions="['What remedies are suggested?', 'Should I book a consultation?']" />@endif
             </section>
         </div>
+        <x-consult-cta class="mt-12" />
     </div>
 </x-layouts.public>

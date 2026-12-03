@@ -91,4 +91,5 @@
         @endif
     </div>
     <div class="container-page pb-12"><x-ask-ai q="Explain today's Panchang in simple words: is today good for new work?" :suggestions="['What is Rahu Kaal today?', 'Which Choghadiya is best today?']" /></div>
+    <div class="container-page pb-12"><x-consult-cta /></div>
 </x-layouts.public>

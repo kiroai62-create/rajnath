@@ -4,6 +4,8 @@ namespace App\Jobs;
 
 use App\Domain\Messaging\DeliveryLog;
 use App\Domain\Notify\Fcm;
+use App\Domain\WhatsApp\WhatsAppConfig;
+use App\Domain\WhatsApp\WhatsAppGateway;
 use App\Models\User;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -11,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 
-/** Delivers one stored notification by email and push. Each channel is attempted once per job run. */
+/** Delivers one stored notification by email, push and WhatsApp. Each channel is attempted once per job run. */
 class DeliverNotification implements ShouldQueue
 {
     use Queueable;
@@ -68,6 +70,16 @@ class DeliverNotification implements ShouldQueue
                     }
                 }
                 $done['push'] = $sent ? 'sent:'.$sent : 'failed';
+            }
+        }
+        if (! isset($done['whatsapp'])) {
+            $wa = app(WhatsAppConfig::class);
+            if ($wa->mode() === 'off' || ! $wa->notificationsEnabled()) {
+                $done['whatsapp'] = 'off';
+            } elseif (! $u->phone_e164 || ! WhatsAppGateway::consented((int) $u->id)) {
+                $done['whatsapp'] = 'not_opted_in';
+            } else {
+                $done['whatsapp'] = app(WhatsAppGateway::class)->sendToUser((int) $u->id, '*'.$n->title."*\n".$n->body.($n->link ? "\n".$n->link : ''), 'notice:'.$n->kind) ? 'sent' : 'failed';
             }
         }
         DB::table('user_notifications')->where('id', $n->id)->update(['channels' => json_encode($done), 'updated_at' => now()]);

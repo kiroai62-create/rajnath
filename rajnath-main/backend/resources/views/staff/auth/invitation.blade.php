@@ -11,7 +11,7 @@
         <fieldset class="rounded-2xl border border-ink-200 p-4">
             <legend class="px-1 text-sm font-medium">Two-factor authentication (required)</legend>
             <p class="text-sm text-ink-600">Scan this QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password …).</p>
-            <div class="mx-auto mt-3 w-48 rounded-xl bg-white p-2 ring-1 ring-ink-200" role="img" aria-label="QR code for authenticator setup">{!! $qr !!}</div>
+            <div class="mx-auto mt-3 w-48 max-w-full overflow-hidden rounded-xl bg-white p-2 ring-1 ring-ink-200 [&_svg]:block [&_svg]:h-auto [&_svg]:w-full" role="img" aria-label="QR code for authenticator setup">{!! $qr !!}</div>
             <details class="mt-3 text-sm">
                 <summary class="cursor-pointer text-ink-700">Can't scan? Enter this key manually</summary>
                 <code class="mt-2 block break-all rounded-lg bg-ivory-100 p-2 text-xs">{{ chunk_split($secret, 4, ' ') }}</code>

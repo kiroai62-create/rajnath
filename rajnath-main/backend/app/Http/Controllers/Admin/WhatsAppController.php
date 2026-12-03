@@ -1,0 +1,177 @@
+<?php
+
+namespace App\Http\Controllers\Admin;
+
+use App\Domain\WhatsApp\WebSidecar;
+use App\Domain\WhatsApp\WhatsAppConfig;
+use App\Domain\WhatsApp\WhatsAppGateway;
+use App\Http\Controllers\Controller;
+use App\Support\Audit\AuditLogger;
+use App\Support\Settings\SettingsRepository;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\View\View;
+
+/**
+ * Admin › WhatsApp automation (connection, bot and follow-ups; providers.manage + step-up to change)
+ * and Admin › WhatsApp inbox (every chat, the details the bot collected, replies by the team).
+ */
+class WhatsAppController extends Controller
+{
+    public function __construct(private WhatsAppConfig $cfg, private SettingsRepository $settings, private AuditLogger $audit) {}
+
+    public function edit(): View
+    {
+        $this->authorize('providers.manage');
+
+        return view('admin.whatsapp.edit', [
+            'mode' => $this->cfg->mode(), 'modes' => WhatsAppConfig::MODES,
+            'cloud' => ['phone_number_id' => $this->cfg->get('whatsapp.cloud.phone_number_id'), 'business_id' => $this->cfg->get('whatsapp.cloud.business_id'),
+                'token' => $this->settings->masked('whatsapp.cloud.token'), 'app_secret' => $this->settings->masked('whatsapp.cloud.app_secret'),
+                'template' => $this->cfg->get('whatsapp.cloud.template'), 'template_language' => $this->cfg->get('whatsapp.cloud.template_language', 'en'),
+                'verify_token' => $this->cfg->verifyToken(), 'webhook' => route('webhooks.whatsapp.cloud')],
+            'sidecarReady' => $this->cfg->sidecarConfigured(),
+            'flags' => ['bot' => $this->cfg->botEnabled(), 'followups' => $this->cfg->followUpsEnabled(), 'notify' => $this->cfg->notificationsEnabled()],
+            'available' => $this->cfg->available(),
+            'recent' => DB::table('provider_deliveries')->where('channel', 'whatsapp')->orderByDesc('id')->limit(15)->get(),
+        ]);
+    }
+
+    public function update(Request $request): RedirectResponse
+    {
+        $this->authorize('providers.manage');
+        $d = $request->validate([
+            'mode' => ['required', Rule::in(array_keys(WhatsAppConfig::MODES))],
+            'phone_number_id' => ['nullable', 'regex:/^\d{6,20}$/'], 'business_id' => ['nullable', 'regex:/^\d{6,20}$/'],
+            'token' => ['nullable', 'string', 'max:600'], 'app_secret' => ['nullable', 'string', 'max:200'],
+            'template' => ['nullable', 'regex:/^[a-z0-9_]{1,512}$/'], 'template_language' => ['nullable', 'regex:/^[a-z]{2}(_[A-Z]{2})?$/'],
+            'bot' => ['nullable', 'boolean'], 'followups' => ['nullable', 'boolean'], 'notify' => ['nullable', 'boolean'],
+        ], ['phone_number_id.regex' => 'The phone number ID is the long number shown in Meta › WhatsApp › API setup.', 'template.regex' => 'Template names use lowercase letters, digits and _.']);
+        if ($d['mode'] === 'cloud' && ! ($d['phone_number_id'] ?? $this->cfg->get('whatsapp.cloud.phone_number_id'))) {
+            return back()->withErrors(['phone_number_id' => 'Enter the phone number ID to use the Cloud API.'])->withInput();
+        }
+        $this->settings->set('whatsapp.mode', $d['mode'], group: 'whatsapp');
+        foreach (['phone_number_id', 'business_id', 'template', 'template_language'] as $k) {
+            if (array_key_exists($k, $d)) {
+                $this->settings->set("whatsapp.cloud.$k", $d[$k] ?? '', group: 'whatsapp');
+            }
+        }
+        foreach (['token', 'app_secret'] as $k) {
+            if (! empty($d[$k])) {
+                $this->settings->set("whatsapp.cloud.$k", trim($d[$k]), secret: true, group: 'whatsapp');
+            }
+        }
+        foreach (['bot' => 'whatsapp.bot.enabled', 'followups' => 'whatsapp.followups', 'notify' => 'whatsapp.notify'] as $f => $key) {
+            $this->settings->set($key, (bool) ($d[$f] ?? false), group: 'whatsapp');
+        }
+        \Illuminate\Support\Facades\Cache::forget('wa.web.open');
+        $this->audit->record('providers.whatsapp_saved', null, ['mode' => $d['mode']]);
+
+        return back()->with('status', 'WhatsApp settings saved.');
+    }
+
+    /** Polled by the settings page: connection state and the QR code to scan (WhatsApp Web mode). */
+    public function webStatus(WebSidecar $web): JsonResponse
+    {
+        $this->authorize('providers.manage');
+
+        return response()->json($web->status())->header('Cache-Control', 'no-store');
+    }
+
+    public function webAction(Request $request, WebSidecar $web): RedirectResponse
+    {
+        $this->authorize('providers.manage');
+        $a = $request->validate(['action' => ['required', 'in:logout,restart']])['action'];
+        try {
+            $a === 'logout' ? $web->logout() : $web->restart();
+        } catch (\Throwable $e) {
+            report($e);
+
+            return back()->withErrors(['web' => 'The WhatsApp service did not respond. Is it running?']);
+        }
+        $this->audit->record('providers.whatsapp_web_'.$a);
+
+        return back()->with('status', $a === 'logout' ? 'WhatsApp unlinked. Scan a new QR code to connect again.' : 'WhatsApp service restarted.');
+    }
+
+    public function test(Request $request, WhatsAppGateway $gateway): RedirectResponse
+    {
+        $this->authorize('providers.manage');
+        $to = WhatsAppConfig::e164((string) $request->validate(['to' => ['required', 'string', 'max:24']])['to']);
+        if (! $to) {
+            return back()->withErrors(['to' => 'Enter a mobile number with country code.']);
+        }
+        $ok = $gateway->send($to, 'Test message from '.config('brand')['brand.name'].' WhatsApp automation ✅', 'staff:'.$request->user()->id, false, 'test');
+        $this->audit->record('providers.whatsapp_test', null, ['result' => $ok ? 'ok' : 'failed']);
+
+        return $ok ? back()->with('status', 'Test message sent.') : back()->withErrors(['to' => 'Not sent. Check the connection (and, for the Cloud API, that the number has messaged you in the last 24 hours or a template is set).']);
+    }
+
+    // ---------------- Inbox ----------------
+    public function inbox(Request $request): View
+    {
+        $this->authorize('whatsapp.inbox');
+        $q = trim((string) $request->query('q', ''));
+
+        return view('admin.whatsapp.inbox', [
+            'q' => $q, 'filter' => (string) $request->query('filter', 'all'), 'available' => $this->cfg->available(), 'mode' => $this->cfg->mode(),
+            'rows' => DB::table('whatsapp_contacts as c')->leftJoin('users as u', 'u.id', '=', 'c.user_id')
+                ->when($q !== '', fn ($x) => $x->where(fn ($w) => $w->where('c.phone_e164', 'like', '%'.preg_replace('/\D/', '', $q).'%')->orWhere('c.name', 'like', '%'.addcslashes($q, '%_').'%')))
+                ->when($request->query('filter') === 'person', fn ($x) => $x->where('c.needs_person', true))
+                ->when($request->query('filter') === 'pending', fn ($x) => $x->whereNotNull('c.pending'))
+                ->select('c.*', 'u.name as customer')
+                ->selectSub(DB::table('whatsapp_messages')->whereColumn('contact_id', 'c.id')->orderByDesc('id')->limit(1)->select('body'), 'last_body')
+                ->orderByDesc('c.needs_person')->orderByRaw('GREATEST(COALESCE(c.last_inbound_at, c.created_at), COALESCE(c.last_outbound_at, c.created_at)) DESC')
+                ->paginate(30)->withQueryString(),
+        ]);
+    }
+
+    public function show(int $id): View
+    {
+        $this->authorize('whatsapp.inbox');
+        $c = DB::table('whatsapp_contacts')->find($id);
+        abort_unless($c, 404);
+        DB::table('whatsapp_contacts')->where('id', $id)->update(['unread' => 0]);
+        $this->audit->record('whatsapp.conversation_viewed', null, ['contact' => $id]);
+
+        return view('admin.whatsapp.show', [
+            'c' => $c, 'user' => $c->user_id ? DB::table('users')->find($c->user_id) : null,
+            'messages' => DB::table('whatsapp_messages')->where('contact_id', $id)->orderByDesc('id')->limit(200)->get()->reverse(),
+            'pending' => $c->pending ? json_decode($c->pending, true) : null, 'collected' => $c->collected ? json_decode($c->collected, true) : [],
+            'enquiries' => DB::table('enquiries')->where('phone_e164', $c->phone_e164)->orderByDesc('id')->limit(10)->get(['ref', 'name', 'status', 'created_at']),
+            'available' => $this->cfg->available(),
+        ]);
+    }
+
+    public function reply(Request $request, int $id, WhatsAppGateway $gateway): RedirectResponse
+    {
+        $this->authorize('whatsapp.inbox');
+        $c = DB::table('whatsapp_contacts')->find($id);
+        abort_unless($c, 404);
+        $text = trim($request->validate(['text' => ['required', 'string', 'max:3000']])['text']);
+        $ok = $gateway->send($c->phone_e164, $text, 'staff:'.$request->user()->id, false, 'staff_reply');
+        DB::table('whatsapp_contacts')->where('id', $id)->update(['needs_person' => false, 'updated_at' => now()]);
+
+        return $ok ? back()->with('status', 'Sent.') : back()->withErrors(['text' => 'Not sent: WhatsApp is not connected (or, on the Cloud API, the 24-hour reply window has closed).']);
+    }
+
+    public function toggle(Request $request, int $id): RedirectResponse
+    {
+        $this->authorize('whatsapp.inbox');
+        $d = $request->validate(['what' => ['required', 'in:bot,handled,clear_pending']]);
+        $c = DB::table('whatsapp_contacts')->find($id);
+        abort_unless($c, 404);
+        $upd = match ($d['what']) {
+            'bot' => ['bot_paused' => ! $c->bot_paused],
+            'handled' => ['needs_person' => false],
+            'clear_pending' => ['pending' => null],
+        };
+        DB::table('whatsapp_contacts')->where('id', $id)->update($upd + ['updated_at' => now()]);
+        $this->audit->record('whatsapp.contact_updated', null, ['contact' => $id, 'what' => $d['what']]);
+
+        return back()->with('status', 'Saved.');
+    }
+}

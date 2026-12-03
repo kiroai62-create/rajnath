@@ -66,4 +66,5 @@
         </div>
         <p class="mt-8 text-xs text-ink-600">Rahu and Ketu use the mean node. Times are the moment of the event in Indian Standard Time; your local effect depends on your own chart and dasha.</p>
     </div>
+    <div class="container-page pb-12"><x-consult-cta /></div>
 </x-layouts.public>

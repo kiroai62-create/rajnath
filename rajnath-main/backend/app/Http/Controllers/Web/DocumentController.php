@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Web;
 
+use App\Domain\Payments\PaymentPlan;
 use App\Http\Controllers\Controller;
 use App\Support\Pdf\Documents;
 use Illuminate\Http\Request;
@@ -38,6 +39,7 @@ class DocumentController extends Controller
     {
         $j = DB::table('report_jobs')->where('ref', $ref)->where('user_id', $request->user()->id)->where('status', 'completed')->first();
         abort_unless($j, 404);
+        abort_unless(PaymentPlan::deliverableUnlocked($j), 402, 'Please pay the balance to download the complete report.');
 
         return $this->docs->download($this->docs->reportHtml($j), 'report-'.substr($j->ref, -8).'.pdf');
     }
@@ -46,6 +48,7 @@ class DocumentController extends Controller
     {
         $r = DB::table('palm_readings')->where('ref', $ref)->where('user_id', $request->user()->id)->where('status', 'completed')->first();
         abort_unless($r, 404);
+        abort_unless(PaymentPlan::deliverableUnlocked($r), 402, 'Please pay the balance to download the complete reading.');
 
         return $this->docs->download($this->docs->palmHtml($r), 'palmistry-'.substr($r->ref, -8).'.pdf');
     }

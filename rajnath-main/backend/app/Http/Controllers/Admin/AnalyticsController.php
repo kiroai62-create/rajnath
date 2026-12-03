@@ -12,7 +12,6 @@ use App\Domain\Astro\Tools;
 use App\Http\Controllers\Controller;
 use App\Models\ToolRun;
 use App\Support\Audit\AuditLogger;
-use App\Support\Google;
 use App\Support\Pdf\Documents;
 use App\Support\Settings\SettingsRepository;
 use Carbon\CarbonImmutable;
@@ -84,8 +83,6 @@ class AnalyticsController extends Controller
             ],
             'geoLoaded' => $geo->loaded(),
             'filtered' => Tracker::filtered($r->from, $r->to),
-            'google' => ['analytics' => $this->settings->get('google.analytics_url'), 'search_console' => $this->settings->get('google.search_console_url'),
-                'ga_on' => app(Google::class)->analyticsId() !== null, 'verified' => (bool) $this->settings->get('seo.google_verification')],
         ]);
     }
 

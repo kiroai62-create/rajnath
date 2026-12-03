@@ -20,20 +20,38 @@ class CustomerAuthController extends Controller
 
     public function show(Request $request): View|RedirectResponse
     {
-        if ($request->user() && ! $request->user()->isStaff()) {
-            return redirect()->route('account.dashboard');
+        // ?next=/some/page brings the customer back after signing in (same-site paths only).
+        $next = (string) $request->query('next', '');
+        if ($next !== '' && preg_match('#^/(?!/)[^\s\\\\]*$#', $next)) {
+            $request->session()->put('url.intended', url($next));
         }
+        if ($request->user() && ! $request->user()->isStaff()) {
+            return redirect()->intended(route('account.dashboard'));
+        }
+        $sms = CustomerAuth::smsAvailable();
+        $method = $request->query('with') === 'email' || ! $sms ? 'email' : 'sms';
 
-        return view('account.auth.sign-in');
+        return view('account.auth.sign-in', ['method' => $method, 'smsAvailable' => $sms]);
     }
 
     public function start(Request $request): RedirectResponse
     {
-        $data = $request->validate(['identifier' => ['required', 'string', 'max:190']]);
+        $data = $request->validate([
+            'phone' => ['nullable', 'string', 'max:24'],
+            'email' => ['nullable', 'string', 'max:190'],
+            'method' => ['nullable', 'in:sms,email'],
+            'whatsapp' => ['nullable', 'boolean'],
+            // Older bookmarked forms posted a single "identifier"; still accepted.
+            'identifier' => ['nullable', 'string', 'max:190'],
+        ]);
         try {
-            $ref = $this->auth->start($data['identifier'], $request->ip());
+            if (empty($data['phone']) && empty($data['email']) && ! empty($data['identifier'])) {
+                $ref = $this->auth->start($data['identifier'], $request->ip());
+            } else {
+                $ref = $this->auth->startWithPhone($data['phone'] ?? null, $data['email'] ?? null, $request->boolean('whatsapp'), $data['method'] ?? null, $request->ip())['ref'];
+            }
         } catch (OtpException $e) {
-            throw ValidationException::withMessages(['identifier' => $e->getMessage()]);
+            throw ValidationException::withMessages([($data['method'] ?? '') === 'email' || ! CustomerAuth::smsAvailable() ? 'email' : 'phone' => $e->getMessage()]);
         }
         $request->session()->put('otp_ref', $ref);
 

@@ -1,0 +1,143 @@
+<?php
+
+namespace App\Domain\Reports;
+
+use App\Domain\Assistant\AiProviders;
+use App\Domain\Astro\Vedic;
+use App\Domain\Content\RashifalWriter;
+use App\Domain\Notify\StaffAlerts;
+use App\Support\Audit\AuditLogger;
+use App\Support\Settings\SettingsRepository;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Writes the first draft of a personalised report with AI from the calculated chart(s), the
+ * customer's question and the period they asked for. The draft goes to Admin › Reports, where
+ * Acharya Ji's team checks, edits and approves it before the customer sees anything.
+ */
+class ReportDrafter
+{
+    public function __construct(private AiProviders $ai, private SettingsRepository $settings, private AuditLogger $audit) {}
+
+    /** AI is on and drafting is not switched off (Admin › AI assistant). */
+    public function available(): bool
+    {
+        return (bool) $this->settings->get('ai.reports.enabled', true) && $this->ai->available();
+    }
+
+    /**
+     * Drafts every section of the report job and saves it (status stays "in_preparation" for review).
+     *
+     * @throws RuntimeException when no AI provider answered or the reply was unusable
+     */
+    public function draft(object $job): array
+    {
+        if ($job->status !== 'in_preparation' || ! $job->chart) {
+            throw new RuntimeException('Report is not ready for drafting.');
+        }
+        $defs = ReportJobs::sections($job->offering_slug);
+        $title = (string) (DB::table('offerings as o')->join('offering_translations as t', 't.offering_id', '=', 'o.id')
+            ->where('o.slug', $job->offering_slug)->where('t.locale', 'en')->value('t.title') ?: str_replace('-', ' ', $job->offering_slug));
+        $chart = json_decode($job->chart, true) ?: [];
+        $subjects = json_decode((string) $job->subjects, true) ?: [];
+        $lang = $job->language === 'hi' ? 'Hindi (Devanagari script, simple everyday words)' : 'English (simple, warm, Indian English)';
+        $start = CarbonImmutable::now('Asia/Kolkata')->startOfDay();
+        $days = (int) ($job->period_days ?: 0);
+        $period = $days > 0 ? 'The predictions must cover exactly the period '.$start->format('d M Y').' to '.$start->addDays($days)->format('d M Y')." ($days days). Divide timed sections by month (or by quarter for periods longer than 18 months) inside that period only." : 'Give timing for the next 12 months where a section needs timing.';
+        $sky = $days > 0 ? rescue(fn () => app(RashifalWriter::class)->sky($start, $start->addDays(min($days, 730))), '', false) : '';
+
+        $system = 'You are the senior writer for Acharya Dr. Rajnath Jha, a Vedic astrologer in Patna. Write a personalised '.$title.' report from the exact chart data given. '
+            .'Use classical Parashari Jyotish (sidereal, Lahiri ayanamsha, whole-sign houses, Vimshottari dasha). Refer to real placements from the data (houses, signs, nakshatras, dasha dates); never invent positions. '
+            .'Be specific, balanced and kind: no fear, no guarantees, no medical, legal or financial instructions; remedies are traditional (mantra, daan, puja, fasting, gemstone only as "consult before wearing"). '
+            ."Write in $lang. Each section: 120–350 words, short paragraphs separated by a blank line, no markdown headings, no bullet symbols. "
+            .'Reply with ONLY a JSON object whose keys are exactly: '.implode(', ', array_keys($defs)).'.';
+        $user = "Report: $title\nSections to write (key: title):\n".collect($defs)->map(fn ($t, $k) => "- $k: $t")->implode("\n")
+            ."\n\n".$period
+            .($job->question ? "\n\nThe customer asked: ".mb_substr($job->question, 0, 1500) : '')
+            ."\n\n".$this->chartText($chart, $subjects)
+            .($sky ? "\n\nPlanetary transits during the period (Lahiri, IST):\n".mb_substr($sky, 0, 3500) : '');
+
+        [$provider, $model, $text] = $this->ai->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], 9000);
+        $json = RashifalWriter::extractJson($text);
+        $sections = [];
+        foreach ($defs as $k => $_) {
+            $v = $json[$k] ?? null;
+            $sections[$k] = is_string($v) ? trim(preg_replace('/^#+\s*/m', '', $v)) : '';
+        }
+        if (count(array_filter($sections, fn ($t) => mb_strlen($t) >= 60)) < min(2, count($defs))) {
+            throw new RuntimeException(AiProviders::PROVIDERS[$provider]['label'].' returned an unusable draft.');
+        }
+        DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update([
+            'sections' => json_encode($sections, JSON_UNESCAPED_UNICODE), 'ai_drafted_at' => now(), 'ai_provider' => mb_substr($provider.' · '.$model, 0, 60), 'ai_error' => null, 'updated_at' => now(),
+        ]);
+        $this->audit->record('report.ai_drafted', null, ['job' => $job->ref, 'provider' => $provider], null, 'system');
+
+        return $sections;
+    }
+
+    /** Drafts and alerts the team; failures are recorded on the job so staff can retry or write by hand. */
+    public function draftAndNotify(int $jobId): bool
+    {
+        $job = DB::table('report_jobs')->find($jobId);
+        if (! $job || $job->status !== 'in_preparation') {
+            return false;
+        }
+        $name = DB::table('users')->where('id', $job->user_id)->value('name') ?: 'A customer';
+        try {
+            $this->draft($job);
+            app(StaffAlerts::class)->send('reports.fulfil', 'AI draft ready to review', "The AI has written the draft of report {$job->ref} ({$job->offering_slug}) for $name. Please check, edit and approve it.", route('admin.ops.report', $job->ref));
+
+            return true;
+        } catch (Throwable $e) {
+            report($e);
+            DB::table('report_jobs')->where('id', $job->id)->update(['ai_error' => mb_substr($e->getMessage(), 0, 250), 'updated_at' => now()]);
+            app(StaffAlerts::class)->send('reports.fulfil', 'Report to prepare', "$name submitted details for report {$job->ref} ({$job->offering_slug}). The AI draft failed (".mb_substr($e->getMessage(), 0, 120).'); retry it from the report page or write it by hand.', route('admin.ops.report', $job->ref));
+
+            return false;
+        }
+    }
+
+    /** Compact text of the chart(s) for the prompt. */
+    private function chartText(array $chart, array $subjects): string
+    {
+        $out = [];
+        foreach ($chart['charts'] ?? [] as $i => $c) {
+            $s = $subjects[$i] ?? [];
+            $lines = ['Person '.($i + 1).': '.($s['name'] ?? 'Native').(isset($s['gender']) ? ' ('.$s['gender'].')' : '').', born '.($c['input']['local'] ?? '').' '.($c['input']['tz'] ?? '').(! empty($s['place']['label']) ? ' at '.$s['place']['label'] : '')];
+            $lines[] = 'Lagna: '.($c['lagna']['sign_name'] ?? '?').' '.($c['lagna']['degree'] ?? '').', nakshatra '.($c['lagna']['nakshatra'] ?? '');
+            $lines[] = 'Moon sign: '.($c['moon_sign']['name'] ?? '?').'; birth nakshatra '.($c['nakshatra']['name'] ?? '?').' pada '.($c['nakshatra']['pada'] ?? '?');
+            foreach ($c['planets'] ?? [] as $p) {
+                if (! ($p['classical'] ?? false)) {
+                    continue;
+                }
+                $lines[] = $p['name'].': '.$p['sign_name'].' '.$p['degree'].', house '.$p['house'].', '.$p['nakshatra'].' pada '.$p['pada'].(($p['retro'] ?? false) && ! in_array($p['name'], ['Rahu', 'Ketu'], true) ? ', retrograde' : '').', navamsa '.(Vedic::SIGNS[$p['navamsa_sign']] ?? '');
+            }
+            foreach ($c['houses'] ?? [] as $h => $house) {
+                $lines[] = "House $h: ".$house['sign_name'].' (lord '.ucfirst((string) $house['lord']).')'.($house['planets'] ? ' with '.implode(', ', array_map('ucfirst', $house['planets'])) : '');
+            }
+            $now = now()->format('Y-m-d');
+            foreach ($c['dasha']['periods'] ?? [] as $d) {
+                if ($d['end'] < $now) {
+                    continue;
+                }
+                $antar = collect($d['antardasha'])->filter(fn ($a) => $a['end'] >= $now)->take(6)->map(fn ($a) => ucfirst($a['lord']).' '.$a['start'].'→'.$a['end'])->implode('; ');
+                $lines[] = 'Mahadasha '.ucfirst($d['lord']).' '.$d['start'].'→'.$d['end'].($antar ? ' (antardashas: '.$antar.')' : '');
+                if (count(array_filter($lines, fn ($l) => str_starts_with($l, 'Mahadasha'))) >= 2) {
+                    break;
+                }
+            }
+            if (isset($c['manglik'])) {
+                $lines[] = 'Manglik check: '.mb_substr(json_encode($c['manglik'], JSON_UNESCAPED_UNICODE), 0, 300);
+            }
+            $out[] = implode("\n", $lines);
+        }
+        if (isset($chart['matching'])) {
+            $out[] = 'Ashtakoota guna milan: '.mb_substr(json_encode($chart['matching'], JSON_UNESCAPED_UNICODE), 0, 1200);
+        }
+
+        return "Chart data:\n".implode("\n\n", $out);
+    }
+}

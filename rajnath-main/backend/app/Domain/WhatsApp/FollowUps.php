@@ -1,0 +1,107 @@
+<?php
+
+namespace App\Domain\WhatsApp;
+
+use App\Models\Enquiry;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Throwable;
+
+/**
+ * WhatsApp follow-ups started by us: right after an enquiry the bot asks for the details the
+ * team still needs; after a booking it reminds the customer of the missing step (birth details,
+ * an unpaid booking). Sent only to customers who agreed to WhatsApp updates.
+ */
+class FollowUps
+{
+    public function __construct(private WhatsAppConfig $cfg, private WhatsAppGateway $gateway, private WhatsAppInbox $inbox) {}
+
+    private function on(): bool
+    {
+        return $this->cfg->mode() !== 'off' && $this->cfg->followUpsEnabled() && $this->gateway->available();
+    }
+
+    /** After a new enquiry from the website or app: thank the customer and ask for missing details. */
+    public function enquiry(Enquiry $e): void
+    {
+        try {
+            if (! $this->on() || ! $e->user_id || ! WhatsAppGateway::consented((int) $e->user_id)) {
+                return;
+            }
+            $fields = [];
+            foreach (['birth_date', 'birth_time', 'birth_place', 'preferred_date'] as $f) {
+                if (empty($e->{$f})) {
+                    $fields[] = $f;
+                }
+            }
+            if (! $e->message) {
+                $fields[] = 'question';
+            }
+            $service = $e->offering?->t('en')?->title ?? 'your enquiry';
+            $contact = $this->inbox->contact($e->phone_e164, $e->name);
+            if ($fields) {
+                DB::table('whatsapp_contacts')->where('id', $contact->id)->update([
+                    'pending' => json_encode(['type' => 'enquiry', 'ref' => $e->ref, 'label' => 'the enquiry about '.$service, 'fields' => $fields]),
+                    'collected' => null, 'bot_paused' => false, 'updated_at' => now(),
+                ]);
+            }
+            $ask = $fields ? "\n\nTo help Acharya Ji's team prepare, please reply here with your ".implode(', ', array_map(fn ($f) => WhatsAppBot::FIELD_LABELS[$f], $fields)).'.' : '';
+            $this->gateway->send($e->phone_e164, "Namaste {$e->name} 🙏\nWe received your enquiry about *{$service}* (ref ".substr($e->ref, -8).'). Our team will contact you within one working day.'.$ask, 'system', true, 'followup_enquiry');
+        } catch (Throwable $ex) {
+            report($ex);
+        }
+    }
+
+    /** Reminds customers whose booking is still unpaid 30–90 minutes after they started it (once per order). */
+    public function unpaidBookings(): int
+    {
+        if (! $this->on()) {
+            return 0;
+        }
+        $n = 0;
+        $rows = DB::table('orders')->where('status', 'pending_payment')->where('kind', 'service')->whereNull('parent_order_id')
+            ->whereBetween('created_at', [now()->subMinutes(90), now()->subMinutes(30)])->limit(50)->get();
+        foreach ($rows as $o) {
+            if (! Cache::add('wa.unpaid.'.$o->id, 1, now()->addDays(3))) {
+                continue;
+            }
+            $snap = json_decode($o->snapshot, true) ?: [];
+            $title = $snap['offering']['title'] ?? 'your booking';
+            $plan = $snap['payment_plan'] ?? [];
+            $amount = '₹'.number_format($o->payable_minor / 100, 2);
+            $text = "Namaste 🙏 Your booking for *{$title}* is waiting for payment ($amount"
+                .(($plan['type'] ?? '') === 'advance' ? ", just the {$plan['percent']}% advance" : '').').'
+                ."\nComplete it here: ".route('checkout.show', $o->ref)."\nReply here if you have any question.";
+            if ($this->gateway->sendToUser((int) $o->user_id, $text, 'followup_unpaid')) {
+                $n++;
+            }
+        }
+
+        return $n;
+    }
+
+    /** Reminds customers who paid for a report but have not chosen the birth details yet (after 2 hours, once). */
+    public function reportDetailsMissing(): int
+    {
+        if (! $this->on()) {
+            return 0;
+        }
+        $n = 0;
+        $rows = DB::table('report_jobs')->where('status', 'awaiting_details')->whereBetween('created_at', [now()->subDays(3), now()->subHours(2)])->limit(50)->get();
+        foreach ($rows as $j) {
+            if (! Cache::add('wa.report_details.'.$j->id, 1, now()->addDays(4))) {
+                continue;
+            }
+            $text = "Namaste 🙏 To start your report, please choose the birth details (date, time and place of birth): ".route('account.reports.show', $j->ref)
+                ."\nOr simply reply here with them and our team will add them for you.";
+            if ($this->gateway->sendToUser((int) $j->user_id, $text, 'followup_report')) {
+                $contact = $this->inbox->contact((string) DB::table('users')->where('id', $j->user_id)->value('phone_e164'));
+                DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => json_encode(['type' => 'report', 'ref' => $j->ref, 'label' => 'report '.substr($j->ref, -8).' ('.$j->offering_slug.')',
+                    'fields' => ['name', 'birth_date', 'birth_time', 'birth_place']]), 'collected' => null, 'updated_at' => now()]);
+                $n++;
+            }
+        }
+
+        return $n;
+    }
+}

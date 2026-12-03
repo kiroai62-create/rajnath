@@ -10,6 +10,8 @@
                 @foreach ($prefs as $k => $label)
                     <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" name="prefs[{{ $k }}]" value="1" class="size-4 accent-ink-900" @checked($current[$k] ?? false)> {{ $label }}</label>
                 @endforeach
+                <input type="hidden" name="whatsapp" value="0">
+                <label class="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" name="whatsapp" value="1" class="size-4 accent-ink-900" @checked($whatsapp)> Get updates on WhatsApp ({{ $user->phone_e164 ?: 'add a mobile number' }})</label>
             </fieldset>
             <button class="btn-primary">Save profile</button>
         </form>

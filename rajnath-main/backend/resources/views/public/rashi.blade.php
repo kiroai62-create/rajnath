@@ -77,4 +77,5 @@
             @foreach ($C::signSlugs() as $k => $slug)<a href="{{ route('rashi', ['sign' => $slug, 'lang' => $locale]) }}" @class(['btn px-3', 'bg-ink-900 text-white' => $k === $i, 'border border-ink-200 bg-white text-ink-800' => $k !== $i])>{{ $C::SIGNS_HI[$k] }}</a>@endforeach
         </nav>
     </div>
+    <div class="container-page pb-12"><x-consult-cta /></div>
 </x-layouts.public>

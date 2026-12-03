@@ -13,16 +13,30 @@
             @empty<p class="text-ink-600">Waiting for the customer to choose birth details.</p>@endforelse
             @if (isset($chart['matching']))<p class="font-semibold">Guna milan {{ $chart['matching']['total'] }}/36</p>@endif
             @if ($j->question)<p class="mt-3 rounded-xl bg-ivory-100 p-3"><strong>Customer asks:</strong> {{ $j->question }}</p>@endif
+            @if ($j->period_days ?? null)<p class="mt-3"><strong>Period:</strong> {{ \App\Domain\Reports\ReportJobs::periodLabel($j->period_days) }} from {{ \Illuminate\Support\Carbon::parse($j->updated_at)->tz('Asia/Kolkata')->format('d M Y') }}</p>@endif
+            @if ($order)<p class="mt-3"><strong>Payment:</strong> {{ \App\Domain\Payments\PaymentPlan::describe($order) ?? 'Paid in full' }}</p>@endif
             @php $ship = ($j->delivery ?? null) ? json_decode(\Illuminate\Support\Facades\Crypt::decryptString($j->delivery), true) : null; @endphp
             @if ($ship)<div class="mt-3 rounded-xl border border-gold-200 bg-gold-50 p-3 text-sm"><strong>Print and post to:</strong> {{ $ship['name'] }}, {{ $ship['phone'] }}<br>{{ $ship['address'] }}, {{ $ship['city'] }} – {{ $ship['pincode'] }}</div>@endif
         </section>
         <form method="POST" action="{{ route('admin.ops.report.save', $j->ref) }}" class="card min-w-0 space-y-4 p-5">
-            @csrf <h2 class="text-lg">Write the report ({{ $j->language === 'hi' ? 'Hindi' : 'English' }})</h2>
+            @csrf <h2 class="text-lg">Review the report ({{ $j->language === 'hi' ? 'Hindi' : 'English' }})</h2>
+            @if ($j->ai_drafted_at ?? null)
+                <p class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">AI draft written {{ \Illuminate\Support\Carbon::parse($j->ai_drafted_at)->diffForHumans() }} ({{ $j->ai_provider }}). Read every section, correct anything needed, then press <strong>Approve &amp; send</strong>. The customer sees nothing until you approve.</p>
+            @elseif ($j->ai_error ?? null)
+                <p class="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">AI draft failed: {{ $j->ai_error }}</p>
+            @elseif ($j->status === 'in_preparation' && $aiReady)
+                <p class="rounded-xl bg-ivory-100 p-3 text-sm">The AI is writing the draft. Refresh in a minute, or press “Write with AI now”.</p>
+            @endif
             @foreach ($defs as $k => $h)
                 <div><label for="s-{{ $k }}" class="field-label">{{ $h }}</label><textarea id="s-{{ $k }}" name="sections[{{ $k }}]" rows="5" class="input" @disabled($j->status !== 'in_preparation')>{{ old("sections.$k", $sections[$k] ?? '') }}</textarea></div>
             @endforeach
             @error('sections')<p class="field-error">{{ $message }}</p>@enderror
-            @if ($j->status === 'in_preparation')<div class="flex flex-col gap-3 sm:flex-row sm:justify-end"><button name="action" value="draft" class="btn-outline">Save draft</button><button name="action" value="complete" class="btn-primary">Publish to customer</button></div>@endif
+            @if ($j->status === 'in_preparation')<div class="flex flex-col gap-3 sm:flex-row sm:justify-end"><button name="action" value="draft" class="btn-outline">Save draft</button><button name="action" value="complete" class="btn-primary">Approve &amp; send to customer</button></div>
+                @if ($due > 0)<p class="text-right text-xs text-ink-600">The customer sees a preview and pays the balance of {{ \App\Support\Money::format($due) }} to download the full PDF.</p>@endif
+            @elseif ($j->approved_at ?? null)<p class="text-sm text-ink-600">Approved {{ \Illuminate\Support\Carbon::parse($j->approved_at)->tz('Asia/Kolkata')->format('d M Y, g:i A') }}.</p>@endif
         </form>
+        @if ($j->status === 'in_preparation' && $aiReady && $chart)
+            <form method="POST" action="{{ route('admin.ops.report.ai', $j->ref) }}" class="xl:col-start-2" onsubmit="return confirm('Replace the current text with a new AI draft?')">@csrf<button class="btn-outline">{{ ($j->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI now' }}</button></form>
+        @endif
     </div>
 </x-layouts.admin>

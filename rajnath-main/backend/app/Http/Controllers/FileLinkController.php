@@ -36,11 +36,13 @@ class FileLinkController extends Controller
             case 'report':
                 $j = DB::table('report_jobs')->where('ref', $ref)->where('user_id', $u)->where('status', 'completed')->first();
                 abort_unless($j, 404);
+                abort_unless(PaymentPlan::deliverableUnlocked($j), 402, 'Please pay the balance to download the complete report.');
 
                 return $docs->download($docs->reportHtml($j), 'report-'.substr($j->ref, -8).'.pdf');
             case 'palm':
                 $p = DB::table('palm_readings')->where('ref', $ref)->where('user_id', $u)->where('status', 'completed')->first();
                 abort_unless($p, 404);
+                abort_unless(PaymentPlan::deliverableUnlocked($p), 402, 'Please pay the balance to download the complete reading.');
 
                 return $docs->download($docs->palmHtml($p), 'palmistry-'.substr($p->ref, -8).'.pdf');
             default:

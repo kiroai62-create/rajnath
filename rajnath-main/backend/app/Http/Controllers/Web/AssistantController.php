@@ -10,7 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\View\View;
 use RuntimeException;
 
-/** Assistant chat for the website (guests allowed with a small daily limit) and the app (Bearer). */
+/** Assistant chat for the website and the app (Bearer). Customers must be signed in with a verified OTP. */
 class AssistantController extends Controller
 {
     public function __construct(private Assistant $assistant) {}
@@ -28,7 +28,11 @@ class AssistantController extends Controller
             $t = auth('sanctum')->user();
             $u = $t && $t->tokenCan('customer') && $t->isActive() && ! $t->isStaff() ? $t : null;
         }
-        if ($u?->isStaff()) {
+        if (! $u) {
+            return response()->json(['error' => ['code' => 'sign_in_required', 'message' => __('Please sign in with a one-time code (OTP) to chat with the assistant.'),
+                'sign_in_url' => route('account.sign-in', ['next' => '/assistant'])]], 401);
+        }
+        if ($u->isStaff()) {
             $u = null; // staff testing the public chat count as visitors
         }
         try {

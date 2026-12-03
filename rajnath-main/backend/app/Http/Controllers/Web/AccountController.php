@@ -43,7 +43,8 @@ class AccountController extends Controller
     {
         $u = $request->user();
 
-        return view('account.profile', ['user' => $u, 'prefs' => self::NOTIFICATION_PREFS, 'current' => $u->notification_prefs ? json_decode($u->notification_prefs, true) : self::defaultPrefs()]);
+        return view('account.profile', ['user' => $u, 'prefs' => self::NOTIFICATION_PREFS, 'current' => $u->notification_prefs ? json_decode($u->notification_prefs, true) : self::defaultPrefs(),
+            'whatsapp' => CustomerAuth::hasWhatsAppConsent($u)]);
     }
 
     public static function defaultPrefs(): array
@@ -59,7 +60,11 @@ class AccountController extends Controller
             'locale' => ['required', Rule::in(SetLocale::enabled())],
             'prefs' => ['array'],
             'prefs.*' => ['in:1'],
+            'whatsapp' => ['nullable', 'boolean'],
         ]);
+        if ($request->has('whatsapp')) {
+            CustomerAuth::setWhatsAppConsent($u, $request->boolean('whatsapp'), $request->ip());
+        }
         $prefs = [];
         foreach (array_keys(self::NOTIFICATION_PREFS) as $k) {
             $prefs[$k] = isset($data['prefs'][$k]);

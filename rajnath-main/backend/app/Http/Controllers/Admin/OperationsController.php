@@ -7,6 +7,8 @@ use App\Domain\Content\HoroscopeTypes;
 use App\Domain\Meetings\Meetings;
 use App\Domain\Notify\Notifier;
 use App\Domain\Puja\PujaBookings;
+use App\Domain\Payments\PaymentPlan;
+use App\Domain\Reports\ReportDrafter;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Support\Tickets;
 use App\Http\Controllers\Controller;
@@ -221,8 +223,34 @@ class OperationsController extends Controller
         $this->authorize('reports.fulfil');
         $j = $this->row('report_jobs', $ref);
 
+        $order = DB::table('orders')->find($j->order_id);
+
         return view('admin.ops.report', ['j' => $j, 'defs' => ReportJobs::sections($j->offering_slug), 'sections' => $j->sections ? json_decode($j->sections, true) : [],
-            'chart' => $j->chart ? json_decode($j->chart, true) : null, 'subjects' => $j->subjects ? json_decode($j->subjects, true) : []]);
+            'chart' => $j->chart ? json_decode($j->chart, true) : null, 'subjects' => $j->subjects ? json_decode($j->subjects, true) : [],
+            'order' => $order, 'due' => $order ? PaymentPlan::balanceDue($order) : 0, 'aiReady' => app(ReportDrafter::class)->available()]);
+    }
+
+    /** Writes (or rewrites) the AI draft now; the team reviews it before publishing. */
+    public function redraftReport(string $ref, ReportDrafter $drafter): RedirectResponse
+    {
+        $this->authorize('reports.fulfil');
+        $j = $this->row('report_jobs', $ref);
+        if ($j->status !== 'in_preparation') {
+            return back()->withErrors(['sections' => 'Only reports in preparation can be drafted.']);
+        }
+        if (! $drafter->available()) {
+            return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI assistant).']);
+        }
+        try {
+            $drafter->draft($j);
+        } catch (\Throwable $e) {
+            report($e);
+            DB::table('report_jobs')->where('id', $j->id)->update(['ai_error' => mb_substr($e->getMessage(), 0, 250)]);
+
+            return back()->withErrors(['sections' => 'AI draft failed: '.mb_substr($e->getMessage(), 0, 200)]);
+        }
+
+        return back()->with('status', 'AI draft written. Please read every section, correct anything needed, then approve.');
     }
 
     public function saveReport(Request $request, string $ref, ReportJobs $jobs): RedirectResponse
@@ -231,7 +259,7 @@ class OperationsController extends Controller
         $d = $request->validate(['sections' => ['array'], 'sections.*' => ['nullable', 'string', 'max:8000'], 'action' => ['required', 'in:draft,complete']]);
         $jobs->save($this->row('report_jobs', $ref), $d['sections'] ?? [], $d['action'] === 'complete', $request->user());
 
-        return back()->with('status', $d['action'] === 'complete' ? 'Report published to the customer.' : 'Draft saved.');
+        return back()->with('status', $d['action'] === 'complete' ? 'Report approved and sent to the customer (email, app and WhatsApp).' : 'Draft saved.');
     }
 
     // ---------- Support ----------

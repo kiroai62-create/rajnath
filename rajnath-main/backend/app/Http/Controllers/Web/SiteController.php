@@ -9,6 +9,7 @@ use App\Domain\Puja\PujaRequests;
 use App\Domain\Showcase\Gallery;
 use App\Domain\Showcase\Profile;
 use App\Http\Controllers\Controller;
+use App\Jobs\SendWhatsAppFollowUp;
 use App\Models\Enquiry;
 use App\Models\Offering;
 use App\Models\OfferingVariant;
@@ -147,6 +148,7 @@ class SiteController extends Controller
         if ($request->user() && ! $request->user()->isStaff()) {
             app(Notifier::class)->send($request->user(), 'general', 'Request received', 'Thank you. Our team will call or WhatsApp you on '.$phone.' within one working day.', $e->ref);
         }
+        SendWhatsAppFollowUp::dispatch($e->id)->afterResponse();
 
         return redirect()->route('enquiry.thanks', $e->ref);
     }

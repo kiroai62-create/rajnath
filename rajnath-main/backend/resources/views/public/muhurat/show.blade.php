@@ -57,4 +57,5 @@
         </details>
         <p class="mt-4 rounded-2xl border border-gold-200 bg-gold-50 p-4 text-sm"><strong>Please note:</strong> these dates are worked out from the Panchang by rule. The final muhurat also depends on lagna shuddhi, the charts of the people involved and family tradition, so please confirm with Acharya Ji before fixing a ceremony. <a href="{{ route('services.index', ['family' => 'consultations']) }}">Book a consultation</a>.</p>
     </div>
+    <div class="container-page pb-12"><x-consult-cta /></div>
 </x-layouts.public>

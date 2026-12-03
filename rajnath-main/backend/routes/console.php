@@ -10,6 +10,7 @@ use App\Domain\Payments\ServiceDetails;
 use App\Domain\Practitioners\Payouts;
 use App\Domain\Practitioners\RazorpayX;
 use App\Domain\Store\Shiprocket;
+use App\Domain\WhatsApp\FollowUps;
 use App\Http\Controllers\Admin\HealthController;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -34,6 +35,10 @@ Schedule::call(fn () => app(Assistant::class)->purge())->dailyAt('03:45')->name(
 Schedule::call(fn () => Cache::forever(HealthController::HEARTBEAT, now()->toIso8601String()))->everyMinute()->name('scheduler-heartbeat');
 Schedule::call(fn () => app(Shiprocket::class)->sync())->hourly()->name('courier-tracking')->withoutOverlapping();
 Schedule::call(fn () => app(RazorpayX::class)->sync())->everyFifteenMinutes()->name('razorpayx-payouts')->withoutOverlapping();
+
+// WhatsApp follow-ups: unpaid bookings (30–90 min old) and paid reports still waiting for birth details.
+Schedule::call(fn () => app(FollowUps::class)->unpaidBookings())->everyTenMinutes()->name('whatsapp-unpaid')->withoutOverlapping();
+Schedule::call(fn () => app(FollowUps::class)->reportDetailsMissing())->hourlyAt(25)->name('whatsapp-report-details')->withoutOverlapping();
 
 // AI Rashifal: keeps the current (and next) day, week, month and year written from the real transits.
 Schedule::call(fn () => app(RashifalWriter::class)->ensureCurrent())->hourlyAt(17)->name('rashifal-writer')->withoutOverlapping(30);

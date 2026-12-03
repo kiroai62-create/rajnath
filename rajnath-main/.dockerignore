@@ -25,3 +25,4 @@ engine/bin
 **/*.jks
 **/key.properties
 android-release
+deploy/whatsapp/node_modules

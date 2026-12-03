@@ -96,7 +96,15 @@
                             </li>
                         @endforeach
                     </ul>
-                    @php $payable = app(\App\Domain\Payments\Razorpay::class)->configured() && $o->variants->where('active', true)->whereNotNull('price_minor')->isNotEmpty(); @endphp
+                    @php
+                        $payable = app(\App\Domain\Payments\Razorpay::class)->configured() && $o->variants->where('active', true)->whereNotNull('price_minor')->isNotEmpty();
+                        $plan = app(\App\Domain\Payments\PaymentPlan::class)->forOffering($o);
+                    @endphp
+                    @if ($plan['type'] === 'advance')
+                        <p class="mt-3 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-900 ring-1 ring-emerald-200">{{ __('Book now with just :p% advance. The balance is paid after your work is ready — for reports, after you see the preview.', ['p' => $plan['percent']]) }}</p>
+                    @else
+                        <p class="mt-3 rounded-xl bg-ivory-100 p-3 text-xs text-ink-700">{{ __('Full payment at booking. Your consultation is confirmed as soon as the payment is received.') }}</p>
+                    @endif
                     @if ($payable)
                         @auth
                         <form method="POST" action="{{ route('checkout.buy') }}" class="mt-4 space-y-3">
@@ -109,7 +117,7 @@
                         </form>
                         <p class="mt-3 text-xs text-ink-600">{{ $o->variants->contains(fn ($v) => \App\Domain\Booking\Slots::bookable($v)) ? __('Call options take you to a calendar to pick your time before you pay.') : __('First add your details (photos, names or birth details), then pay — payment is always the last step.') }}</p>
                         @else
-                        <a href="{{ route('account.sign-in') }}" class="btn-primary mt-4 w-full">{{ __('Sign in to pay & book') }}</a>
+                        <a href="{{ route('account.sign-in', ['next' => '/services/'.$o->slug]) }}" class="btn-primary mt-4 w-full">{{ __('Sign in with OTP to book') }}</a>
                         @endauth
                     @else
                         <p class="mt-3 rounded-xl bg-ivory-100 p-3 text-xs text-ink-700">{{ __('Online payment is not open for this service yet. Send a request below and our team will call you to confirm the time and fee.') }}</p>
@@ -135,6 +143,8 @@
                 <div class="mt-5 grid gap-5 md:grid-cols-2">@foreach ($svcReviews as $r)<x-review-card :r="$r" clamp />@endforeach</div>
             </section>
         @endif
+
+        <x-consult-cta class="mt-16" :except="$o->slug" />
 
         @if ($related->isNotEmpty())
             <section class="mt-16" aria-labelledby="rel-h">

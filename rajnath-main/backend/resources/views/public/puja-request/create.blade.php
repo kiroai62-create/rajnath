@@ -11,6 +11,8 @@
             @if (! $open)
                 <p class="text-ink-700">{{ __('Puja requests are paused for a few days. Please call or WhatsApp us.') }}</p>
                 <a href="{{ route('contact') }}" class="btn-primary mt-4">{{ __('Contact us') }}</a>
+            @elseif (! $mine)
+                <x-sign-in-required :message="__('Puja requests are taken only from verified numbers. Sign in with a one-time code (OTP), then tell us the puja you need.')" />
             @else
             <form method="POST" action="{{ route('puja-request.store') }}" class="space-y-6" novalidate x-data="pujaForm" data-puja="{{ old('puja_type', $selected) }}" data-mode="{{ old('mode', 'online') }}">
                 @csrf

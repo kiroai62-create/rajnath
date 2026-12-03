@@ -1,0 +1,15 @@
+{
+  "name": "arj-whatsapp-sidecar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WhatsApp Web (QR code) connection for Admin › WhatsApp automation. Internal service: talks only to the Laravel app.",
+  "type": "module",
+  "main": "server.js",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.js" },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0-rc.12",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}

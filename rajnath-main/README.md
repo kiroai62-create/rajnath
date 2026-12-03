@@ -47,7 +47,14 @@ This repository contains only the files needed to run and rebuild the platform.
 6. **Enter the keys in the admin** (`https://astrorajnathjha.com/admin`):
    - Email & SMS (SMTP, Twilio / Fast2SMS) → press *Send test*
    - Payments setup (Razorpay keys, GSTIN, Shiprocket, RazorpayX)
-   - AI assistant (Groq / Gemini / Cloudflare / OpenAI key) and switch it on. The same key translates the website
+   - AI assistant: add free keys (Groq, Gemini, Z.ai GLM, OpenRouter free models, MiniMax, Mistral, NVIDIA, GitHub Models,
+     Cloudflare, SambaNova, Hugging Face, Cohere; several keys per provider allowed) and switch it on. When a key hits its
+     free limit the next key/provider answers automatically. The same keys translate the website, write Rashifal, draft
+     every booked report for the team to approve, and answer WhatsApp
+   - WhatsApp automation: Meta Cloud API (phone number ID, token, app secret, webhook) **or** WhatsApp Web by scanning a
+     QR code (the `whatsapp` service started by `deploy/deploy.sh`). Chats are in Admin › WhatsApp inbox
+   - Payments setup › Advance booking: services are booked with a 5% advance (balance after the work; reports show a
+     preview until it is paid); consultations with Acharya Ji are paid in full
    - Languages: visitors choose English (default), Hindi, Bengali, Marathi, Telugu, Tamil, Gujarati, Urdu or Kannada from
      the globe button on every page; press *Translate the whole website now* once the AI key is saved
    - Puja requests: online puja and chadhava are replaced by a request form (`/puja`); the team fixes the date here

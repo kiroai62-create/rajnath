@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Domain\Booking\Slots;
 use App\Domain\Ledger\Ledger;
 use App\Domain\Payments\Checkout;
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Payments\Coupons;
 use App\Domain\Payments\Razorpay;
 use App\Domain\Payments\ServiceDetails;
@@ -36,6 +37,9 @@ class CommerceController extends Controller
             'coupon' => $snap['coupon']['code'] ?? null, 'tax_minor' => (int) ($o->tax_minor ?? 0),
             'wallet_applied_minor' => (int) $o->wallet_applied_minor, 'payable_minor' => (int) $o->payable_minor,
             'refunded_minor' => (int) $o->refunded_minor, 'created_at' => self::iso($o->created_at), 'paid_at' => self::iso($o->paid_at ?? null),
+            // Advance bookings: {type: full|advance|balance, percent, full_minor, balance_minor}; balance_due_minor is what is still to pay.
+            'payment_plan' => $snap['payment_plan'] ?? ['type' => 'full'], 'balance_due_minor' => PaymentPlan::balanceDue($o),
+            'balance_paid_at' => self::iso($o->balance_paid_at ?? null), 'plan_note' => PaymentPlan::describe($o),
             'next' => in_array($o->status, ['paid', 'partially_refunded'], true) ? Checkout::next($o) : null,
             'invoices' => DocumentApiController::invoicesFor($o),
             // the customer's review of this order, if any: {ref, status}
@@ -247,6 +251,21 @@ class CommerceController extends Controller
         }
 
         return response()->json(['data' => self::order(DB::table('orders')->find($o->id))]);
+    }
+
+    /** POST orders/{ref}/balance {use_wallet}: payment details for the balance of an advance booking. */
+    public function balance(Request $request, string $ref): JsonResponse
+    {
+        $o = $this->mine($request, $ref);
+        $d = $request->validate(['use_wallet' => ['nullable', 'boolean']]);
+        if (PaymentPlan::balanceDue($o) <= 0) {
+            return AuthController::error('nothing_due', 'Nothing is due on this order.', 422);
+        }
+        try {
+            return response()->json($this->payload($this->checkout->startBalance($request->user(), $o, (bool) ($d['use_wallet'] ?? false)), $request), 201);
+        } catch (RuntimeException $e) {
+            return $this->unavailable($e);
+        }
     }
 
     public function cancel(Request $request, string $ref): JsonResponse

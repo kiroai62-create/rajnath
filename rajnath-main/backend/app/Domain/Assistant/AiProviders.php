@@ -3,28 +3,56 @@
 namespace App\Domain\Assistant;
 
 use App\Support\Settings\SettingsRepository;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 use Throwable;
 
 /**
- * Groq, Cloudflare Workers AI, OpenAI and Google Gemini through their OpenAI-compatible
- * Chat Completions endpoints. Providers are tried in the owner's chosen order; the first one
- * that answers wins. Keys are stored encrypted in settings. Model names change often, so they
- * are editable in Admin › AI assistant (defaults below were current in October 2026).
+ * Every AI call goes through this class. All providers below speak the OpenAI Chat Completions
+ * format (Bearer key, POST {base}/chat/completions). Most of them have a free tier with a daily or
+ * per-minute limit, so the class rotates automatically:
+ *
+ *  - Each provider may hold several API keys (one per line). A key that hits a limit (HTTP 429,
+ *    402, quota or rate-limit errors) is put on a cool-down, using the provider's Retry-After when
+ *    given, and the next key or the next provider in the owner's order answers instead.
+ *  - Server errors (5xx, timeouts) put the key on a short cool-down so a broken provider is
+ *    skipped for a minute instead of slowing every request.
+ *  - When every key is cooling down the full order is tried anyway, so a short limit never
+ *    switches the AI off completely.
+ *
+ * Keys are stored encrypted in settings. Model names change often, so they are editable in
+ * Admin › AI assistant (defaults below were checked in December 2026).
  */
 class AiProviders
 {
     public const PROVIDERS = [
-        'groq' => ['label' => 'Groq', 'base' => 'https://api.groq.com/openai/v1', 'model' => 'openai/gpt-oss-120b', 'keys' => 'console.groq.com › API Keys'],
-        'cloudflare' => ['label' => 'Cloudflare Workers AI', 'base' => 'https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1', 'model' => '@cf/openai/gpt-oss-120b', 'keys' => 'dash.cloudflare.com › AI › Workers AI › Use REST API (token with Workers AI permission) + Account ID'],
-        'openai' => ['label' => 'OpenAI', 'base' => 'https://api.openai.com/v1', 'model' => '', 'keys' => 'platform.openai.com › API keys. Enter a current model id from platform.openai.com/docs/models'],
-        'gemini' => ['label' => 'Google Gemini', 'base' => 'https://generativelanguage.googleapis.com/v1beta/openai', 'model' => 'gemini-3.8-flash', 'keys' => 'aistudio.google.com › Get API key'],
+        'groq' => ['label' => 'Groq', 'base' => 'https://api.groq.com/openai/v1', 'model' => 'openai/gpt-oss-120b', 'free' => true, 'keys' => 'console.groq.com › API Keys (free, no card)'],
+        'gemini' => ['label' => 'Google Gemini', 'base' => 'https://generativelanguage.googleapis.com/v1beta/openai', 'model' => 'gemini-3.8-flash', 'free' => true, 'keys' => 'aistudio.google.com › Get API key (free tier)'],
+        'zhipu' => ['label' => 'Z.ai GLM (Zhipu)', 'base' => 'https://api.z.ai/api/paas/v4', 'model' => 'glm-4.7-flash', 'free' => true, 'keys' => 'z.ai › API Keys. GLM-4.7-Flash and GLM-4.5-Flash are free; GLM-5.x models are paid (or free on OpenRouter)'],
+        'openrouter' => ['label' => 'OpenRouter (free models)', 'base' => 'https://openrouter.ai/api/v1', 'model' => 'openrouter/free', 'free' => true, 'keys' => 'openrouter.ai › Keys. "openrouter/free" picks any free model; or enter one, e.g. a GLM or MiniMax model id ending in :free'],
+        'minimax' => ['label' => 'MiniMax', 'base' => 'https://api.minimax.io/v1', 'model' => 'MiniMax-M3', 'free' => true, 'keys' => 'platform.minimax.io › API Keys (free credits for new accounts)'],
+        'mistral' => ['label' => 'Mistral', 'base' => 'https://api.mistral.ai/v1', 'model' => 'mistral-small-latest', 'free' => true, 'keys' => 'console.mistral.ai › API Keys (free "Experiment" plan)'],
+        'nvidia' => ['label' => 'NVIDIA NIM', 'base' => 'https://integrate.api.nvidia.com/v1', 'model' => 'meta/llama-3.3-70b-instruct', 'free' => true, 'keys' => 'build.nvidia.com › Get API key (free developer access)'],
+        'github' => ['label' => 'GitHub Models', 'base' => 'https://models.github.ai/inference', 'model' => 'openai/gpt-4.1-mini', 'free' => true, 'keys' => 'github.com › Settings › Developer settings › Fine-grained token with "Models" read permission (free, rate limited)'],
+        'cloudflare' => ['label' => 'Cloudflare Workers AI', 'base' => 'https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1', 'model' => '@cf/openai/gpt-oss-120b', 'free' => true, 'keys' => 'dash.cloudflare.com › AI › Workers AI › Use REST API (token with Workers AI permission) + Account ID (free daily allowance)'],
+        'sambanova' => ['label' => 'SambaNova', 'base' => 'https://api.sambanova.ai/v1', 'model' => 'Meta-Llama-3.3-70B-Instruct', 'free' => true, 'keys' => 'cloud.sambanova.ai › API Keys'],
+        'huggingface' => ['label' => 'Hugging Face', 'base' => 'https://router.huggingface.co/v1', 'model' => 'openai/gpt-oss-120b', 'free' => true, 'keys' => 'huggingface.co › Settings › Access Tokens (token with "Inference Providers" permission)'],
+        'cohere' => ['label' => 'Cohere', 'base' => 'https://api.cohere.ai/compatibility/v1', 'model' => 'command-a-03-2025', 'free' => true, 'keys' => 'dashboard.cohere.com › API Keys (free trial key)'],
+        'cerebras' => ['label' => 'Cerebras', 'base' => 'https://api.cerebras.ai/v1', 'model' => 'gpt-oss-120b', 'free' => false, 'keys' => 'cloud.cerebras.ai › API Keys (trial credit, then paid)'],
+        'openai' => ['label' => 'OpenAI', 'base' => 'https://api.openai.com/v1', 'model' => '', 'free' => false, 'keys' => 'platform.openai.com › API keys (paid). Enter a current model id from platform.openai.com/docs/models'],
     ];
+
+    /** Fallback order used until the owner saves one. Free providers first. */
+    public const DEFAULT_ORDER = 'groq,gemini,zhipu,openrouter,minimax,mistral,nvidia,github,cloudflare,sambanova,huggingface,cohere,cerebras,openai';
 
     /** Total time one assistant chat may spend on AI calls. Kept well below the app's 90 s wait. */
     public const CHAT_BUDGET_SECONDS = 55;
+
+    /** Longest cool-down for a key that hit its limit (daily quotas reset at most a day later). */
+    private const MAX_COOLDOWN_SECONDS = 6 * 3600;
 
     public function __construct(private SettingsRepository $settings) {}
 
@@ -33,22 +61,139 @@ class AiProviders
         return (string) ($this->settings->get("ai.$p.model") ?: self::PROVIDERS[$p]['model']);
     }
 
-    public function configured(string $p): bool
+    /**
+     * API keys of one provider. Several keys (one per line, or separated by commas) rotate when
+     * one reaches its free limit.
+     *
+     * @return list<string>
+     */
+    public function keys(string $p): array
     {
-        return (bool) $this->settings->get("ai.$p.key") && $this->model($p) !== '' && ($p !== 'cloudflare' || $this->settings->get('ai.cloudflare.account_id'));
+        $raw = (string) $this->settings->get("ai.$p.key");
+
+        return array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', $raw) ?: []), fn ($k) => $k !== '')));
     }
 
-    /** Enabled providers in fallback order. */
-    public function order(): array
+    public function configured(string $p): bool
     {
-        $order = array_filter(explode(',', (string) $this->settings->get('ai.order', 'groq,gemini,cloudflare,openai')));
+        return $this->keys($p) !== [] && $this->model($p) !== '' && ($p !== 'cloudflare' || $this->settings->get('ai.cloudflare.account_id'));
+    }
+
+    /** Enabled and complete providers in the owner's order (cooling-down ones included). */
+    public function enabledOrder(): array
+    {
+        $order = array_filter(explode(',', (string) $this->settings->get('ai.order', self::DEFAULT_ORDER)));
 
         return array_values(array_filter(array_unique($order), fn ($p) => isset(self::PROVIDERS[$p]) && $this->settings->get("ai.$p.enabled") && $this->configured($p)));
     }
 
+    /**
+     * Providers to try, in order. Providers whose every key is cooling down after a limit move to
+     * the end, so the next free provider answers first but nothing is ever dropped completely.
+     */
+    public function order(): array
+    {
+        $all = $this->enabledOrder();
+        $ready = array_values(array_filter($all, fn ($p) => $this->readyKeys($p) !== []));
+
+        return array_values(array_unique(array_merge($ready, $all)));
+    }
+
     public function available(): bool
     {
-        return (bool) $this->settings->get('ai.enabled') && $this->order() !== [];
+        return (bool) $this->settings->get('ai.enabled') && $this->enabledOrder() !== [];
+    }
+
+    private static function cooldownKey(string $p, string $key): string
+    {
+        return 'ai.cooldown.'.$p.'.'.substr(hash('sha256', $key), 0, 16);
+    }
+
+    /** @return list<string> keys of $p that are not cooling down */
+    private function readyKeys(string $p): array
+    {
+        return array_values(array_filter($this->keys($p), fn ($k) => ! Cache::has(self::cooldownKey($p, $k))));
+    }
+
+    /** Keys to try for one provider: ready ones first, then the cooling ones as a last resort. */
+    private function keysToTry(string $p): array
+    {
+        return array_values(array_unique(array_merge($this->readyKeys($p), $this->keys($p))));
+    }
+
+    /**
+     * Status of every provider for the admin page.
+     *
+     * @return array<string, array{keys: int, ready: int, cooling_until: ?string}>
+     */
+    public function status(): array
+    {
+        $out = [];
+        foreach (array_keys(self::PROVIDERS) as $p) {
+            $keys = $this->keys($p);
+            $until = null;
+            foreach ($keys as $k) {
+                $t = Cache::get(self::cooldownKey($p, $k));
+                if ($t && (! $until || $t < $until)) {
+                    $until = $t;
+                }
+            }
+            $out[$p] = ['keys' => count($keys), 'ready' => count($this->readyKeys($p)), 'cooling_until' => $until];
+        }
+
+        return $out;
+    }
+
+    /** Clears every cool-down (Admin › AI assistant › "Retry all now"). */
+    public function resetCooldowns(): void
+    {
+        foreach (array_keys(self::PROVIDERS) as $p) {
+            foreach ($this->keys($p) as $k) {
+                Cache::forget(self::cooldownKey($p, $k));
+            }
+        }
+    }
+
+    private function coolDown(string $p, string $key, int $seconds): void
+    {
+        $seconds = max(15, min(self::MAX_COOLDOWN_SECONDS, $seconds));
+        Cache::put(self::cooldownKey($p, $key), now()->addSeconds($seconds)->toIso8601String(), $seconds);
+    }
+
+    /**
+     * Whether a failed response means "this key reached its limit" (rotate to the next key or
+     * provider) and for how long. Returns null for other errors.
+     */
+    public static function limitSeconds(Response $res): ?int
+    {
+        $status = $res->status();
+        $text = strtolower(mb_substr($res->body(), 0, 2000));
+        $isLimit = in_array($status, [402, 429], true)
+            || ($status === 403 && preg_match('/quota|limit|exceed|credit|billing|balance/', $text))
+            || preg_match('/rate.?limit|quota|insufficient_quota|too many requests|resource_exhausted|exceeded your|credits? (are )?exhausted|insufficient balance/', $text);
+        if (! $isLimit) {
+            return null;
+        }
+        $retry = $res->header('Retry-After');
+        if (is_numeric($retry)) {
+            return (int) $retry;
+        }
+        foreach (['x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens', 'x-ratelimit-reset'] as $h) {
+            $v = (string) $res->header($h);
+            if ($v !== '' && preg_match('/^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?$/', $v, $m) && $v !== '') {
+                $sec = (int) ($m[1] ?? 0) * 3600 + (int) ($m[2] ?? 0) * 60 + (int) ceil((float) ($m[3] ?? 0));
+                if ($sec > 0) {
+                    return $sec;
+                }
+            }
+            if (is_numeric($v) && (int) $v > 0) {
+                // Some providers send an epoch time, others seconds.
+                return (int) $v > 1_000_000_000 ? max(15, (int) $v - time()) : (int) $v;
+            }
+        }
+
+        // Daily or monthly quota: wait an hour before trying this key again. Per-minute limit: one minute.
+        return preg_match('/day|daily|month|quota|credit|balance|billing/', $text) ? 3600 : 60;
     }
 
     private function url(string $p): string
@@ -65,13 +210,72 @@ class AiProviders
         return $base.'/chat/completions';
     }
 
+    /** One HTTP request to a provider with one key. */
+    private function send(string $p, string $key, array $body, int $timeout): Response
+    {
+        $req = Http::withToken($key)->acceptJson()->timeout($timeout)->connectTimeout(5);
+        if ($p === 'openrouter') {
+            $req = $req->withHeaders(['HTTP-Referer' => (string) config('app.url'), 'X-Title' => (string) config('app.name')]);
+        }
+
+        return $req->post($this->url($p), $body);
+    }
+
+    /**
+     * Sends one request, rotating through the provider's keys. A key that hits a limit or a
+     * server error is cooled down and the next key is tried. Throws when no key answered.
+     */
+    private function sendRotating(string $p, array $body, int $timeout): Response
+    {
+        $last = null;
+        foreach ($this->keysToTry($p) as $key) {
+            try {
+                $res = $this->send($p, $key, $body, $timeout);
+            } catch (ConnectionException $e) {
+                $this->coolDown($p, $key, 60);
+                $last = new RuntimeException(self::PROVIDERS[$p]['label'].': '.mb_substr($e->getMessage(), 0, 160));
+
+                continue;
+            }
+            if ($res->successful()) {
+                return $res;
+            }
+            if (($wait = self::limitSeconds($res)) !== null) {
+                $this->coolDown($p, $key, $wait);
+                $last = $this->errorFrom($p, $res, ' (limit reached; rotating)');
+
+                continue;
+            }
+            if ($res->serverError()) {
+                $this->coolDown($p, $key, 60);
+            }
+            if (in_array($res->status(), [401, 403], true)) {
+                // A wrong or revoked key: skip it for an hour, the next key may still work.
+                $this->coolDown($p, $key, 3600);
+                $last = $this->errorFrom($p, $res);
+
+                continue;
+            }
+            throw $this->errorFrom($p, $res);
+        }
+        throw $last ?? new RuntimeException(self::PROVIDERS[$p]['label'].': no API key');
+    }
+
+    /** Removes "thinking" blocks some models (MiniMax, DeepSeek, Qwen) put in the answer text. */
+    public static function cleanText(string $text): string
+    {
+        $text = preg_replace('#<think(?:ing)?>.*?</think(?:ing)?>#s', '', $text) ?? $text;
+
+        return trim(preg_replace('#^.*?</think>#s', '', $text) ?? $text);
+    }
+
     /**
      * Whether the model "thinks" before answering (GPT-OSS, Qwen 3, o-series, GPT-5+, Gemini 2.5+/3).
      * Thinking tokens count against the token limit, so a small limit can leave the answer empty.
      */
     public static function isReasoningModel(string $model): bool
     {
-        return (bool) preg_match('#(gpt-oss|qwen3|(^|/)o\d|gpt-[5-9]|gemini-(2\.5|[3-9])|muse-spark|minimax|deepseek-r)#i', $model);
+        return (bool) preg_match('#(gpt-oss|qwen3|(^|/)o\d|gpt-[5-9]|gemini-(2\.5|[3-9])|muse-spark|minimax|deepseek-r|glm-[45]\.[5-9]|glm-5|nemotron|openrouter/free)#i', $model);
     }
 
     /**
@@ -105,16 +309,27 @@ class AiProviders
         if ($reasoning && $p === 'groq' && stripos($model, 'gpt-oss') !== false) {
             $body['include_reasoning'] = false;
         }
+        if ($p === 'zhipu') {
+            // GLM thinks by default; the answers here do not need it and it would eat the token limit.
+            $body['thinking'] = ['type' => 'disabled'];
+        }
+        if ($p === 'minimax') {
+            // Keeps the model's thinking out of the answer text.
+            $body['reasoning_split'] = true;
+        }
+        if ($p === 'openrouter' && $reasoning) {
+            $body['reasoning'] = ['effort' => 'low', 'exclude' => true];
+        }
 
         return $body;
     }
 
     /** Readable error from a failed provider response. */
-    private function errorFrom(string $p, Response $res): RuntimeException
+    private function errorFrom(string $p, Response $res, string $suffix = ''): RuntimeException
     {
-        $err = $res->json('error.message') ?? $res->json('errors.0.message') ?? $res->json('0.error.message') ?? ('HTTP '.$res->status());
+        $err = $res->json('error.message') ?? $res->json('errors.0.message') ?? $res->json('0.error.message') ?? $res->json('message') ?? ('HTTP '.$res->status());
 
-        return new RuntimeException(self::PROVIDERS[$p]['label'].': '.mb_substr((string) $err, 0, 200));
+        return new RuntimeException(self::PROVIDERS[$p]['label'].': '.mb_substr((string) (is_string($err) ? $err : json_encode($err)), 0, 200).$suffix);
     }
 
     /**
@@ -129,12 +344,8 @@ class AiProviders
         $t0 = hrtime(true);
         $limit = $maxTokens;
         for ($attempt = 0; $attempt < 2; $attempt++) {
-            $res = Http::withToken((string) $this->settings->get("ai.$p.key"))->acceptJson()->timeout($timeout ?? ($limit > 1000 ? 120 : 30))->connectTimeout(5)
-                ->post($this->url($p), $this->body($p, $messages, $limit));
-            if (! $res->successful()) {
-                throw $this->errorFrom($p, $res);
-            }
-            $text = trim((string) $res->json('choices.0.message.content'));
+            $res = $this->sendRotating($p, $this->body($p, $messages, $limit), $timeout ?? ($limit > 1000 ? 120 : 30));
+            $text = self::cleanText((string) $res->json('choices.0.message.content'));
             if ($text !== '') {
                 return [$text, $res->json('usage.prompt_tokens'), $res->json('usage.completion_tokens'), (int) ((hrtime(true) - $t0) / 1e6)];
             }
@@ -170,7 +381,7 @@ class AiProviders
     }
 
     /**
-     * Chat with function calling (OpenAI "tools" format, supported by all four providers).
+     * Chat with function calling (OpenAI "tools" format, supported by every provider above).
      * Runs the tool loop on one provider; on an error it moves to the next provider and, as a
      * last resort, answers without tools. Returns [provider, model, text, tokens_in, tokens_out, latency_ms].
      *
@@ -196,16 +407,13 @@ class AiProviders
                     if ($tools && $step < $maxSteps - 1) {
                         $body += ['tools' => $tools, 'tool_choice' => 'auto'];
                     }
-                    $res = Http::withToken((string) $this->settings->get("ai.$p.key"))->acceptJson()->timeout(min(40, $left))->connectTimeout(5)->post($this->url($p), $body);
-                    if (! $res->successful()) {
-                        throw $this->errorFrom($p, $res);
-                    }
+                    $res = $this->sendRotating($p, $body, min(40, $left));
                     $in += (int) $res->json('usage.prompt_tokens');
                     $out += (int) $res->json('usage.completion_tokens');
                     $msg = (array) $res->json('choices.0.message');
                     $calls = $msg['tool_calls'] ?? [];
                     if (! $calls) {
-                        $text = trim((string) ($msg['content'] ?? ''));
+                        $text = self::cleanText((string) ($msg['content'] ?? ''));
                         if ($text === '') {
                             throw new RuntimeException(self::PROVIDERS[$p]['label'].': empty reply');
                         }
@@ -262,11 +470,12 @@ class AiProviders
         }
         $query = mb_substr(trim($query), 0, 300);
         foreach (['gemini', 'openai', 'groq'] as $p) {
-            if (! $this->settings->get("ai.$p.enabled") || ! $this->settings->get("ai.$p.key")) {
+            $keys = $this->readyKeys($p) ?: $this->keys($p);
+            if (! $this->settings->get("ai.$p.enabled") || $keys === []) {
                 continue;
             }
             try {
-                $key = (string) $this->settings->get("ai.$p.key");
+                $key = $keys[0];
                 if ($p === 'gemini') {
                     $res = Http::withHeaders(['x-goog-api-key' => $key])->acceptJson()->timeout(20)
                         ->post('https://generativelanguage.googleapis.com/v1beta/models/'.rawurlencode($this->model('gemini')).':generateContent', [

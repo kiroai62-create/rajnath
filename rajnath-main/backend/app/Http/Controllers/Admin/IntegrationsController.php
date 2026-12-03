@@ -94,7 +94,8 @@ class IntegrationsController extends Controller
         }
 
         return view('admin.integrations.assistant', [
-            'providers' => $providers, 'enabled' => (bool) $this->settings->get('ai.enabled'), 'order' => (string) $this->settings->get('ai.order', 'groq,gemini,cloudflare,openai'),
+            'providers' => $providers, 'enabled' => (bool) $this->settings->get('ai.enabled'), 'order' => (string) $this->settings->get('ai.order', AiProviders::DEFAULT_ORDER),
+            'status' => $ai->status(),
             'cfAccount' => $this->settings->get('ai.cloudflare.account_id'), 'limits' => ['user' => Assistant::dailyLimit(auth()->user()), 'guest' => Assistant::dailyLimit(null)],
             'active' => $ai->order(), 'canConfigure' => auth()->user()->can('providers.manage'),
             'knowledge' => DB::table('assistant_knowledge')->orderByDesc('active')->orderBy('title')->get(),
@@ -108,30 +109,36 @@ class IntegrationsController extends Controller
     {
         $this->authorize('providers.manage');
         $rules = ['enabled' => ['nullable', 'boolean'], 'order' => ['required', 'array', 'min:1'], 'order.*' => [Rule::in(array_keys(AiProviders::PROVIDERS))],
-            'daily_user' => ['required', 'integer', 'between:1,500'], 'daily_guest' => ['required', 'integer', 'between:0,100'],
+            'daily_user' => ['required', 'integer', 'between:1,500'],
             'cloudflare_account_id' => ['nullable', 'regex:/^[a-f0-9]{32}$/'],
-            'web_search' => ['nullable', 'boolean'], 'rashifal_enabled' => ['nullable', 'boolean'], 'rashifal_autopublish' => ['nullable', 'boolean']];
+            'web_search' => ['nullable', 'boolean'], 'rashifal_enabled' => ['nullable', 'boolean'], 'rashifal_autopublish' => ['nullable', 'boolean'],
+            'reports_enabled' => ['nullable', 'boolean'], 'whatsapp_bot' => ['nullable', 'boolean']];
         foreach (array_keys(AiProviders::PROVIDERS) as $p) {
             $rules["{$p}_enabled"] = ['nullable', 'boolean'];
-            $rules["{$p}_key"] = ['nullable', 'string', 'max:300'];
+            $rules["{$p}_key"] = ['nullable', 'string', 'max:3000', 'regex:/^[A-Za-z0-9_\-.:\/+=\s,]+$/'];
+            $rules["{$p}_clear"] = ['nullable', 'boolean'];
             $rules["{$p}_model"] = ['nullable', 'string', 'max:100', 'regex:/^[A-Za-z0-9@\/._:\-]+$/'];
         }
         $d = $request->validate($rules, ['cloudflare_account_id.regex' => 'The Cloudflare account ID is 32 hexadecimal characters.']);
         foreach (array_keys(AiProviders::PROVIDERS) as $p) {
             $this->settings->set("ai.$p.enabled", (bool) ($d["{$p}_enabled"] ?? false), group: 'ai');
             if (! empty($d["{$p}_key"])) {
-                $this->settings->set("ai.$p.key", trim($d["{$p}_key"]), secret: true, group: 'ai');
+                // Several keys rotate when one reaches its limit: stored one per line.
+                $keys = array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', (string) $d["{$p}_key"]) ?: []))));
+                $this->settings->set("ai.$p.key", implode("\n", array_slice($keys, 0, 20)), secret: true, group: 'ai');
+            } elseif (! empty($d["{$p}_clear"])) {
+                $this->settings->set("ai.$p.key", '', secret: true, group: 'ai');
             }
             $this->settings->set("ai.$p.model", $d["{$p}_model"] ?? '', group: 'ai');
         }
         $this->settings->set('ai.cloudflare.account_id', $d['cloudflare_account_id'] ?? '', group: 'ai');
         $this->settings->set('ai.order', implode(',', array_unique($d['order'])), group: 'ai');
         $this->settings->set('ai.daily_user', (int) $d['daily_user'], group: 'ai');
-        $this->settings->set('ai.daily_guest', (int) $d['daily_guest'], group: 'ai');
+        $this->settings->set('ai.daily_guest', 0, group: 'ai'); // guest mode removed: the assistant needs a verified sign-in
         $this->settings->set('ai.enabled', (bool) ($d['enabled'] ?? false), group: 'ai');
-        foreach (['web_search' => 'ai.web_search', 'rashifal_enabled' => 'ai.rashifal.enabled', 'rashifal_autopublish' => 'ai.rashifal.autopublish'] as $field => $key) {
+        foreach (['web_search' => 'ai.web_search', 'rashifal_enabled' => 'ai.rashifal.enabled', 'rashifal_autopublish' => 'ai.rashifal.autopublish', 'reports_enabled' => 'ai.reports.enabled', 'whatsapp_bot' => 'whatsapp.bot.enabled'] as $field => $key) {
             if (array_key_exists($field, $d)) {
-                $this->settings->set($key, (bool) $d[$field], group: 'ai');
+                $this->settings->set($key, (bool) $d[$field], group: strtok($key, '.'));
             }
         }
         $this->audit->record('providers.ai_saved', null, ['enabled' => (bool) ($d['enabled'] ?? false), 'order' => $d['order']]);
@@ -143,6 +150,15 @@ class IntegrationsController extends Controller
 
         return back()->with('status', ($d['enabled'] ?? false) && ! $active ? 'Saved, but no provider is both enabled and complete (key + model), so the assistant stays off.'
             : 'AI settings saved. Test each provider below. With a working key, Rashifal for today, this week, month and year is now being written with AI.');
+    }
+
+    public function resetAiCooldowns(AiProviders $ai): RedirectResponse
+    {
+        $this->authorize('providers.manage');
+        $ai->resetCooldowns();
+        $this->audit->record('providers.ai_cooldowns_reset');
+
+        return back()->with('status', 'Every AI key will be tried again now.');
     }
 
     public function testAssistant(Request $request, AiProviders $ai): RedirectResponse

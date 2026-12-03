@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Booking\Slots;
 use App\Models\Offering;
 
@@ -42,17 +43,23 @@ class BookingSteps
 
             return self::shape($steps);
         }
+        $advance = app(PaymentPlan::class)->forOffering($o);
+        $pay = $advance['type'] === 'advance'
+            ? [__('Pay a :p% advance — last step', ['p' => $advance['percent']]), __('Pay just :p% now by UPI, card, net banking or your wallet. The balance is paid after the work is ready.', ['p' => $advance['percent']])]
+            : [__('Pay securely online — last step'), __('Pay by UPI, card, net banking or your wallet.')];
         if (in_array($family, ['report', 'bundle'], true)) {
-            $steps[] = [__('Share your birth details'), __('Choose a saved birth profile (date, time and place of birth) and the report language.')];
-            $steps[] = [__('Pay securely online — last step'), __('Pay by UPI, card, net banking or your wallet.')];
-            $steps[] = [__('Prepared by Acharya Ji\'s team'), __('Your chart is calculated with the Swiss Ephemeris and the report is written by a person.')];
-            $steps[] = [__('Download your report'), __('You get a notification and email when the PDF is ready in your account.')];
+            $steps[] = [__('Share your birth details'), __('Choose a saved birth profile (date, time and place of birth), the report language and the period you want predictions for.')];
+            $steps[] = $pay;
+            $steps[] = [__('Prepared and checked by Acharya Ji\'s team'), __('Your chart is calculated with the Swiss Ephemeris, the first draft is written at once, and Acharya Ji\'s team checks and approves every word.')];
+            $steps[] = $advance['type'] === 'advance'
+                ? [__('See the preview, pay the balance, download'), __('You get an email, app and WhatsApp alert with a preview. Pay the balance to download the complete PDF.')]
+                : [__('Download your report'), __('You get an email, app and WhatsApp alert when the PDF is ready in your account.')];
 
             return self::shape($steps);
         }
         if ($family === 'written_question') {
             $steps[] = [__('Write your question'), __('Choose your birth profile and write your question.')];
-            $steps[] = [__('Pay securely online — last step'), __('Pay by UPI, card, net banking or your wallet.')];
+            $steps[] = $pay;
             $steps[] = [__('Get a written answer'), __('The answer appears in your account, usually within 48 working hours, and we email you.')];
 
             return self::shape($steps);

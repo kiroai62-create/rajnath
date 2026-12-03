@@ -154,6 +154,26 @@ Alpine.data('placePicker', () => ({
     close() { setTimeout(() => { this.open = false; }, 150); },
 }));
 
+// Admin › WhatsApp automation (QR mode): polls the connection state and shows the QR code to scan.
+Alpine.data('waQr', () => ({
+    state: 'loading', qr: '', me: '', error: '', timer: null,
+    init() { this.poll(); this.timer = setInterval(() => this.poll(), 4000); },
+    destroy() { clearInterval(this.timer); },
+    async poll() {
+        try {
+            const r = await fetch(this.$el.dataset.url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+            const d = await r.json();
+            this.state = d.state || 'unreachable'; this.qr = d.qr || ''; this.me = d.me || ''; this.error = d.error || '';
+        } catch (e) { this.state = 'unreachable'; this.qr = ''; }
+    },
+    get hasQr() { return this.qr !== '' && this.state === 'qr'; },
+    get isOpen() { return this.state === 'open'; },
+    get hasError() { return this.error !== ''; },
+    get label() {
+        return ({ open: 'Connected', qr: 'Scan this QR code: WhatsApp › Linked devices › Link a device', connecting: 'Connecting…', closed: 'Disconnected — restart to get a new QR code', unreachable: 'WhatsApp service not reachable', loading: 'Checking…' })[this.state] || this.state;
+    },
+}));
+
 // Disables the "resend code" button until the cooldown ends.
 Alpine.data('countdown', () => ({
     left: 0,

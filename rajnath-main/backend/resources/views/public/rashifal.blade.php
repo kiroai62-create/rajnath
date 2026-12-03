@@ -61,4 +61,5 @@
         </p>
     </div>
     <div class="container-page pb-12"><x-ask-ai q="Explain today's Rashifal for my sign and what I should do." :suggestions="['What is my lucky colour today?', 'Any remedy for today?']" /></div>
+    <div class="container-page pb-12"><x-consult-cta /></div>
 </x-layouts.public>
