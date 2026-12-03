@@ -14,6 +14,14 @@ return [
     |
     */
 
+    // WhatsApp Web sidecar (deploy/whatsapp): internal URL and the shared secret both sides check.
+    // Meta Cloud API credentials are entered in Admin › WhatsApp and stored encrypted.
+    'whatsapp' => [
+        'sidecar_url' => env('WA_SIDECAR_URL', 'http://whatsapp:3000'),
+        'sidecar_secret' => env('WA_SIDECAR_SECRET'),
+        'graph_version' => env('WA_GRAPH_VERSION', 'v21.0'),
+    ],
+
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),
     ],

@@ -65,6 +65,23 @@ services:
     volumes:
       - ./livekit.yaml:/etc/livekit.yaml:ro
 
+  # WhatsApp Web (QR code) connection for Admin › WhatsApp automation. Internal only (no ports);
+  # it gets just the shared secret and the webhook address, not the rest of .env.production.
+  whatsapp:
+    build: { context: .., dockerfile: deploy/whatsapp/Dockerfile }
+    image: arj-whatsapp:latest
+    restart: unless-stopped
+    environment:
+      SIDECAR_SECRET: ${WA_SIDECAR_SECRET:?run deploy/deploy.sh to create WA_SIDECAR_SECRET}
+      WEBHOOK_URL: https://${DOMAIN}/webhooks/whatsapp/web
+      LOG_LEVEL: warn
+    volumes:
+      - wa_auth:/data      # the linked WhatsApp session survives restarts and rebuilds
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [web]
+
   db:
     image: mariadb:11.4
     restart: unless-stopped
@@ -97,4 +114,4 @@ services:
     volumes:
       - public:/srv/public
 
-volumes: { db: {}, redis: {}, storage: {}, uploads: {}, public: {}, caddy_data: {}, caddy_config: {} }
+volumes: { db: {}, redis: {}, storage: {}, uploads: {}, public: {}, caddy_data: {}, caddy_config: {}, wa_auth: {} }

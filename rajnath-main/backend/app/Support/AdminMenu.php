@@ -23,6 +23,7 @@ class AdminMenu
             ['Puja requests', 'admin.puja-requests.index', 'bookings.view', 'flame'],
             ['Bookings & hours', 'admin.ops.bookings', 'bookings.view', 'calendar'],
             ['Support', 'admin.ops.tickets', 'support.view', 'chat'],
+            ['WhatsApp inbox', 'admin.whatsapp.inbox', 'whatsapp.inbox', 'chat'],
             ['Customers', 'admin.customers.index', 'customers.view', 'users'],
             ['Reviews', 'admin.reviews.index', 'content.review', 'star'],
             ['Privacy requests', 'admin.privacy.index', 'privacy.handle', 'shield'],
@@ -68,6 +69,7 @@ class AdminMenu
             ['Push notifications', 'admin.push.edit', 'providers.manage', 'bell'],
             ['Calling (in-app, Zoom, Meet)', 'admin.calling.edit', 'providers.manage', 'phone'],
             ['AI assistant', 'admin.assistant.edit', 'assistant.knowledge', 'spark'],
+            ['WhatsApp automation', 'admin.whatsapp.edit', 'providers.manage', 'chat'],
         ],
         'System' => [
             ['Audit log', 'admin.audit.index', 'audit.view', 'list'],

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Web;
 
 use App\Domain\Privacy\PrivacyService;
 use App\Domain\Puja\PujaBookings;
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Support\Tickets;
 use App\Http\Controllers\Controller;
@@ -78,8 +79,17 @@ class CustomerOpsController extends Controller
         $j = $this->own('report_jobs', $ref, $r);
         $o = DB::table('offerings')->where('slug', $j->offering_slug)->first();
 
+        $order = DB::table('orders')->find($j->order_id);
+        $due = $order ? PaymentPlan::balanceDue($order) : 0;
+        $sections = $j->status === 'completed' && $j->sections ? json_decode($j->sections, true) : [];
+        if ($due > 0) {
+            // Preview only: the rest of the text is not sent until the balance is paid.
+            $sections = PaymentPlan::previewSections(array_replace(array_fill_keys(array_keys(ReportJobs::sections($j->offering_slug)), ''), (array) $sections));
+        }
+
         return view('account.reports.show', ['j' => $j, 'title' => DB::table('offering_translations')->where('offering_id', $o->id)->where('locale', 'en')->value('title'),
-            'defs' => ReportJobs::sections($j->offering_slug), 'sections' => $j->sections ? json_decode($j->sections, true) : [], 'chart' => $j->chart ? json_decode($j->chart, true) : null,
+            'order' => $order, 'due' => $due,
+            'defs' => ReportJobs::sections($j->offering_slug), 'sections' => $sections, 'chart' => $j->chart ? json_decode($j->chart, true) : null,
             'subjects' => $j->subjects ? json_decode($j->subjects, true) : [], 'two' => ReportJobs::needsTwo($j->offering_slug),
             'profiles' => BirthProfile::where('user_id', $r->user()->id)->orderByDesc('is_primary')->get()]);
     }
@@ -89,8 +99,9 @@ class CustomerOpsController extends Controller
         $j = $this->own('report_jobs', $ref, $r);
         $two = ReportJobs::needsTwo($j->offering_slug);
         $d = $r->validate(['profile_a' => ['required', 'string', 'size:26'], 'profile_b' => [$two ? 'required' : 'nullable', 'string', 'size:26', 'different:profile_a'],
-            'language' => ['required', Rule::in(['en', 'hi'])], 'question' => ['nullable', 'string', 'max:2000']] + (ReportJobs::printed($j->offering_slug) ? ReportJobs::deliveryRules() : []));
-        $jobs->submitDetails($j, $r->user(), array_values(array_filter([$d['profile_a'], $two ? $d['profile_b'] : null])), $d['language'], $d['question'] ?? null, ReportJobs::delivery($d));
+            'language' => ['required', Rule::in(['en', 'hi'])], 'question' => ['nullable', 'string', 'max:2000'],
+            'period_days' => ['nullable', 'integer', 'min:1', 'max:'.ReportJobs::MAX_PERIOD_DAYS]] + (ReportJobs::printed($j->offering_slug) ? ReportJobs::deliveryRules() : []));
+        $jobs->submitDetails($j, $r->user(), array_values(array_filter([$d['profile_a'], $two ? $d['profile_b'] : null])), $d['language'], $d['question'] ?? null, ReportJobs::delivery($d), isset($d['period_days']) ? (int) $d['period_days'] : null);
 
         return back()->with('status', 'Details received. Your chart has been calculated and Acharya Ji\'s team is preparing your report.');
     }

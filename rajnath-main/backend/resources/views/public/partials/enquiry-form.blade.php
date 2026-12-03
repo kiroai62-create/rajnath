@@ -1,4 +1,7 @@
 @php $u = auth()->user(); $modes = $offering ? $offering->variants->where('active', true)->pluck('mode')->filter()->unique()->values() : collect(); @endphp
+@if (! $u || $u->isStaff())
+    <x-sign-in-required class="mt-4" :message="__('Enquiries are answered only for verified numbers. Sign in with a one-time code (OTP), then send your request.')" />
+@else
 <form method="POST" action="{{ route('enquiries.store') }}" class="mt-4 space-y-4" novalidate>
     @csrf
     @if ($offering)<input type="hidden" name="offering" value="{{ $offering->slug }}">@endif
@@ -33,3 +36,4 @@
     @error('consent')<p id="consent-error" class="field-error">{{ $message }}</p>@enderror
     <button class="btn-primary w-full">{{ __('Send request') }}</button>
 </form>
+@endif

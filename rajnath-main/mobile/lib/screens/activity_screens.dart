@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api_client.dart';
 import '../call/booking_call.dart';
+import '../payments/checkout.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../util/i18n.dart';
@@ -52,6 +53,47 @@ Widget pdfButton(BuildContext context, AppState state, String path) => OutlinedB
       icon: const Icon(Icons.picture_as_pdf_outlined),
       label: Text(tr('Download PDF')),
     );
+
+/// Balance of an advance booking: opens the payment sheet for what is still due.
+Future<bool> payBalance(BuildContext context, AppState state, String orderRef) async {
+  try {
+    final r = await state.api.post('/orders/$orderRef/balance', {'use_wallet': false});
+    if (!context.mounted) return false;
+    final order = await runCheckout(context, state.api, r);
+    return isPaidLike(order) || (r['razorpay'] == null);
+  } on ApiException catch (e) {
+    if (context.mounted) showSnack(context, e.message);
+    return false;
+  }
+}
+
+/// "This is a preview — pay the balance to download" card for reports and palm readings.
+class BalanceDueCard extends StatelessWidget {
+  const BalanceDueCard({super.key, required this.state, required this.orderRef, required this.dueMinor, required this.onPaid, this.what = 'report'});
+  final AppState state;
+  final String orderRef;
+  final int dueMinor;
+  final VoidCallback onPaid;
+  final String what;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: ArjColors.gold50, borderRadius: BorderRadius.circular(14), border: Border.all(color: ArjColors.gold200)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(tr('This is a preview'), style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(tr('Your {0} has been checked and approved by Acharya Ji\'s team. Pay the balance of {1} to read the complete {0} and download the PDF.', [tr(what), formatPaise(dueMinor)])),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: () async { if (await payBalance(context, state, orderRef)) onPaid(); },
+            icon: const Icon(Icons.lock_open_outlined),
+            label: Text(tr('Pay balance {0}', [formatPaise(dueMinor)])),
+          ),
+        ]),
+      );
+}
 
 // ───────────────────────────── Orders ─────────────────────────────
 
@@ -137,6 +179,16 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 _kv('Subtotal', formatPaise(m('subtotal_minor') ?? 0)),
                 if ((m('wallet_applied_minor') ?? 0) > 0) _kv('From wallet', '− ${formatPaise(m('wallet_applied_minor'))}'),
                 _kv('Paid online', formatPaise(m('payable_minor') ?? 0), bold: true),
+                if (o['plan_note'] != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(tr('${o['plan_note']}'), style: const TextStyle(color: ArjColors.ink600))),
+                if ((m('balance_due_minor') ?? 0) > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: FilledButton.icon(
+                      onPressed: () async { if (await payBalance(context, widget.state, widget.ref) && mounted) setState(() => _v++); },
+                      icon: const Icon(Icons.payments_outlined),
+                      label: Text(tr('Pay balance {0}', [formatPaise(m('balance_due_minor'))])),
+                    ),
+                  ),
                 if ((m('refunded_minor') ?? 0) > 0) _kv('Refunded', formatPaise(m('refunded_minor'))),
                 if ((m('tax_minor') ?? 0) > 0)
                   Text(tr('Includes GST {0}', [formatPaise(m('tax_minor'))]), style: const TextStyle(fontSize: 12, color: ArjColors.ink600)),
@@ -407,13 +459,18 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
               const SizedBox(height: 8),
               Row(children: [StatusChip(r['status'])]),
               if (r['status'] == 'awaiting_details')
-                ReportDetailsForm(state: widget.state, ref: widget.ref, twoProfiles: r['needs_two_profiles'] == true, needsAddress: r['needs_address'] == true, onDone: () => setState(() => _v++))
+                ReportDetailsForm(state: widget.state, ref: widget.ref, twoProfiles: r['needs_two_profiles'] == true, needsAddress: r['needs_address'] == true,
+                    hasPeriod: r['has_period'] == true, defaultPeriod: (r['default_period_days'] as num?)?.toInt(), onDone: () => setState(() => _v++))
               else if (r['status'] == 'in_preparation')
-                Padding(padding: EdgeInsets.only(top: 16), child: Text(tr('Your report is being prepared. We will notify you when it is ready.')))
+                Padding(padding: const EdgeInsets.only(top: 16), child: Text(tr('Your report is being prepared{0}. Acharya Ji\'s team checks and approves every report before it is sent. We will notify you when it is ready.', [r['period_label'] != null ? ' (${r['period_label']})' : ''])))
               else ...[
                 if (r['completed_at'] != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr('Completed {0}', [_date(r['completed_at'])]), style: const TextStyle(color: ArjColors.ink600))),
+                if (r['preview'] == true && r['order_ref'] != null)
+                  BalanceDueCard(state: widget.state, orderRef: '${r['order_ref']}', dueMinor: (r['balance_due_minor'] as num?)?.toInt() ?? 0, onPaid: () => setState(() => _v++)),
                 if (r['pdf_url'] != null) Padding(padding: const EdgeInsets.only(top: 12), child: Align(alignment: Alignment.centerLeft, child: pdfButton(context, widget.state, '/reports/${widget.ref}'))),
                 SectionsView((r['sections'] as List?) ?? const []),
+                if (r['preview'] == true)
+                  Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr('🔒 The rest of the report unlocks after the balance payment.'), style: const TextStyle(color: ArjColors.ink600))),
               ],
             ]),
           ),
@@ -422,7 +479,11 @@ class _ReportDetailScreenState extends State<ReportDetailScreen> {
 }
 
 class ReportDetailsForm extends StatefulWidget {
-  const ReportDetailsForm({super.key, required this.state, required this.ref, required this.twoProfiles, this.needsAddress = false, required this.onDone});
+  const ReportDetailsForm({super.key, required this.state, required this.ref, required this.twoProfiles, this.needsAddress = false, this.hasPeriod = false, this.defaultPeriod, required this.onDone});
+
+  /// Ask how many days ahead the predictions should cover (Varshphal and other timed reports).
+  final bool hasPeriod;
+  final int? defaultPeriod;
   final AppState state;
   final String ref;
   final bool twoProfiles;
@@ -440,6 +501,7 @@ class _ReportDetailsFormState extends State<ReportDetailsForm> {
   final _dAddress = TextEditingController(), _dCity = TextEditingController(), _dPin = TextEditingController();
   String? _a, _b;
   String _lang = 'en';
+  late int? _period = widget.defaultPeriod;
   bool _busy = false;
   Map<String, String> _errors = {};
   int _v = 0;
@@ -465,7 +527,8 @@ class _ReportDetailsFormState extends State<ReportDetailsForm> {
     setState(() { _busy = true; _errors = {}; });
     try {
       final q = _question.text.trim();
-      await widget.state.api.post('/reports/${widget.ref}/details', {'profile_a': _a, if (_b != null) 'profile_b': _b, 'language': _lang, if (q.isNotEmpty) 'question': q, ..._delivery});
+      await widget.state.api.post('/reports/${widget.ref}/details', {'profile_a': _a, if (_b != null) 'profile_b': _b, 'language': _lang, if (q.isNotEmpty) 'question': q,
+        if (widget.hasPeriod && _period != null) 'period_days': _period, ..._delivery});
       if (!mounted) return;
       showSnack(context, 'Thank you. We have started preparing your report.');
       widget.onDone();
@@ -493,6 +556,16 @@ class _ReportDetailsFormState extends State<ReportDetailsForm> {
                 DropdownButtonFormField<String>(initialValue: _b, items: items, onChanged: (v) => setState(() => _b = v),
                     decoration: InputDecoration(labelText: tr('Second person'), errorText: trn(_errors['profile_b']))),
               ],
+            ],
+            if (widget.hasPeriod && profiles.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int?>(
+                initialValue: ServiceDetailsFormState.periods.containsKey(_period) ? _period : null, isExpanded: true,
+                decoration: InputDecoration(labelText: tr('Predictions for'), errorText: trn(_errors['period_days'])),
+                items: [DropdownMenuItem<int?>(value: null, child: Text(tr('The usual period for this report'))),
+                  for (final e in ServiceDetailsFormState.periods.entries) DropdownMenuItem<int?>(value: e.key, child: Text(tr(e.value)))],
+                onChanged: (v) => setState(() => _period = v),
+              ),
             ],
             TextButton.icon(
               onPressed: () async {

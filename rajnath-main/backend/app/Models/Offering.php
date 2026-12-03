@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Payments\ServiceDetails;
 use App\Domain\Puja\PujaRequests;
 use App\Domain\Reports\ReportJobs;
@@ -95,16 +96,24 @@ class Offering extends Model
             'from_price_minor' => $this->fromPriceMinor(), 'currency' => 'INR',
         ];
         if ($detail) {
+            $plan = app(PaymentPlan::class)->forOffering($this);
             $out += [
                 'body' => $t?->body, 'includes' => $t?->includes ?? [], 'audience' => $t?->audience ?? [],
                 'process' => $t?->process ?? [], 'benefits' => $t?->benefits ?? [],
                 'faqs' => array_map(fn ($f) => ['q' => $f[0], 'a' => $f[1]], $t?->faqList() ?? []),
                 'steps' => BookingSteps::for($this),
+                // {type: full} or {type: advance, percent}: how much is paid at booking.
+                'payment_plan' => $plan,
+                'has_period' => ReportJobs::hasPeriod($this->slug) && in_array($this->family?->code, ['report', 'bundle', 'written_question'], true),
+                'default_period_days' => ReportJobs::defaultPeriod($this->slug),
                 'exclusions' => $t?->exclusions, 'disclaimer' => $t?->disclaimer,
                 'variants' => $this->variants->where('active', true)->values()->map(fn ($v) => [
                     'ref' => $v->ref, 'name' => $v->label(), 'mode' => $v->mode, 'duration_min' => $v->duration_min,
                     'participants' => $v->participants, 'urgent' => $v->urgent, 'price_minor' => $v->price_minor, 'currency' => $v->currency,
                     'details' => ServiceDetails::kind($v->setRelation('offering', $this)), 'needs_two' => ReportJobs::needsTwo($this->slug), 'needs_address' => ReportJobs::printed($this->slug), 'delivery_minor' => ReportJobs::printed($this->slug) ? ReportJobs::deliveryFee() : null,
+                    // Paid at booking when the service is booked with an advance (null = full price).
+                    'advance_percent' => $plan['type'] === 'advance' ? $plan['percent'] : null,
+                    'advance_minor' => $plan['type'] === 'advance' && $v->price_minor ? PaymentPlan::advanceOf((int) $v->price_minor + (ReportJobs::printed($this->slug) ? ReportJobs::deliveryFee() : 0), (int) $plan['percent']) : null,
                 ])->all(),
             ];
         }

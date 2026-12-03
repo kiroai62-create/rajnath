@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Domain\Identity\CustomerAuth;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Web\AccountController;
 use App\Http\Middleware\SetLocale;
@@ -20,6 +21,7 @@ class MeController extends Controller
             'email' => $u->email, 'email_verified' => $u->email_verified_at !== null,
             'phone' => $u->phone_e164, 'phone_verified' => $u->phone_verified_at !== null,
             'locale' => $u->locale,
+            'whatsapp_updates' => CustomerAuth::hasWhatsAppConsent($u),
             'notification_prefs' => $u->notification_prefs ? json_decode($u->notification_prefs, true) : AccountController::defaultPrefs(),
         ];
     }
@@ -36,8 +38,13 @@ class MeController extends Controller
             'locale' => ['sometimes', Rule::in(SetLocale::enabled())],
             'notification_prefs' => ['sometimes', 'array'],
             'notification_prefs.*' => ['boolean'],
+            'whatsapp_updates' => ['sometimes', 'boolean'],
         ]);
         $u = $request->user();
+        if (array_key_exists('whatsapp_updates', $data)) {
+            CustomerAuth::setWhatsAppConsent($u, (bool) $data['whatsapp_updates'], $request->ip());
+            unset($data['whatsapp_updates']);
+        }
         if (isset($data['notification_prefs'])) {
             $current = $u->notification_prefs ? json_decode($u->notification_prefs, true) : AccountController::defaultPrefs();
             $data['notification_prefs'] = json_encode(array_merge($current, array_intersect_key($data['notification_prefs'], AccountController::NOTIFICATION_PREFS)));

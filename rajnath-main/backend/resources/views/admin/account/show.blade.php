@@ -36,7 +36,7 @@
                 <p class="text-sm text-ink-600">Strongly recommended for the admin. Scan the QR code with Google Authenticator, Microsoft Authenticator or 1Password, then enter the code it shows.</p>
                 <div class="grid gap-6 sm:grid-cols-[13rem_1fr]">
                     <div>
-                        <div class="w-48 rounded-xl bg-white p-2 ring-1 ring-ink-200" role="img" aria-label="QR code for authenticator setup">{!! $qr !!}</div>
+                        <div class="w-48 max-w-full overflow-hidden rounded-xl bg-white p-2 ring-1 ring-ink-200 [&_svg]:block [&_svg]:h-auto [&_svg]:w-full" role="img" aria-label="QR code for authenticator setup">{!! $qr !!}</div>
                         <details class="mt-2 text-sm"><summary class="cursor-pointer">Can't scan? Enter this key</summary><code class="mt-2 block break-all rounded-lg bg-ivory-100 p-2 text-xs">{{ chunk_split($secret, 4, ' ') }}</code></details>
                     </div>
                     <form method="POST" action="{{ route('admin.account.mfa.enable') }}" class="max-w-sm space-y-4">

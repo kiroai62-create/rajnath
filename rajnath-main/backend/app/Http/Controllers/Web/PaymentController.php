@@ -141,6 +141,19 @@ class PaymentController extends Controller
             ? 'Payment received. Please complete this step so we can begin.' : null);
     }
 
+    /** Balance of an advance booking: starts (or resumes) the balance order and opens its checkout. */
+    public function payBalance(Request $request, string $ref): RedirectResponse
+    {
+        $o = DB::table('orders')->where('ref', $ref)->where('user_id', $request->user()->id)->first();
+        abort_unless($o, 404);
+        $r = $this->checkout->startBalance($request->user(), $o, $request->boolean('use_wallet'));
+        if ($r['order']->status !== 'pending_payment') {
+            return back()->with('status', 'Balance paid from your wallet. Thank you!');
+        }
+
+        return redirect()->route('checkout.show', $r['order']->ref);
+    }
+
     public function cancel(Request $request, string $ref): RedirectResponse
     {
         $o = DB::table('orders')->where('ref', $ref)->where('user_id', $request->user()->id)->first();

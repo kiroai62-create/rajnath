@@ -8,6 +8,7 @@ use App\Domain\Payments\Invoices;
 use App\Domain\Payments\Razorpay;
 use App\Domain\Payments\Reconciler;
 use App\Domain\Payments\Refunds;
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Store\Shiprocket;
 use App\Http\Controllers\Controller;
@@ -110,6 +111,7 @@ class FinanceController extends Controller
             'webhookMasked' => $s->masked('payments.razorpay.webhook_secret'), 'live' => (bool) $s->get('payments.live_enabled'), 'mode' => $rzp->mode(), 'configured' => $rzp->configured(),
             'packages' => DB::table('recharge_packages')->orderBy('sort')->orderBy('amount_minor')->get(),
             'printedDelivery' => ReportJobs::deliveryFee(),
+            'advance' => ['enabled' => app(PaymentPlan::class)->enabled(), 'percent' => app(PaymentPlan::class)->percent(), 'full' => app(PaymentPlan::class)->fullUpfrontSlugs()],
             'tax' => app(Invoices::class)->config() + ['enabled' => (bool) $s->get('tax.gst_enabled')],
             'rzx' => ['account' => $s->get('payouts.razorpayx.account_number'), 'mode' => $s->get('payouts.razorpayx.mode', 'IMPS'), 'webhook' => $s->masked('payouts.razorpayx.webhook_secret')],
             'courier' => ['email' => $s->get('courier.shiprocket.email'), 'password' => $s->masked('courier.shiprocket.password'), 'pickup' => $s->get('courier.shiprocket.pickup_location'),
@@ -245,6 +247,8 @@ class FinanceController extends Controller
             'key_secret' => ['nullable', 'string', 'max:100'], 'webhook_secret' => ['nullable', 'string', 'max:100'],
             'live_enabled' => ['nullable', 'boolean'],
             'printed_delivery' => ['nullable', 'numeric', 'min:0', 'max:5000'],
+            'advance_enabled' => ['nullable', 'boolean'], 'advance_percent' => ['nullable', 'integer', 'between:1,100'],
+            'full_upfront_slugs' => ['nullable', 'string', 'max:1000', 'regex:/^[a-z0-9\-,\s]*$/'],
         ], ['key_id.regex' => 'Key ID must look like rzp_test_… or rzp_live_…']);
         if (($d['key_id'] ?? null) !== $s->get('payments.razorpay.key_id')) {
             $s->set('payments.razorpay.key_id', $d['key_id'] ?? null);
@@ -255,6 +259,15 @@ class FinanceController extends Controller
             }
         }
         $s->set('payments.live_enabled', (bool) ($d['live_enabled'] ?? false));
+        if (array_key_exists('advance_enabled', $d)) {
+            $s->set('payments.advance_enabled', (bool) $d['advance_enabled']);
+        }
+        if (! empty($d['advance_percent'])) {
+            $s->set('payments.advance_percent', (int) $d['advance_percent']);
+        }
+        if (array_key_exists('full_upfront_slugs', $d)) {
+            $s->set('payments.full_upfront_slugs', implode(',', array_filter(array_map('trim', preg_split('/[\s,]+/', (string) $d['full_upfront_slugs']) ?: []))));
+        }
         if (array_key_exists('printed_delivery', $d) && $d['printed_delivery'] !== null) {
             $s->set('reports.printed_delivery_minor', (int) round(((float) $d['printed_delivery']) * 100), false, 'reports');
         }

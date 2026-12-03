@@ -1,0 +1,69 @@
+<?php
+
+namespace App\Domain\WhatsApp;
+
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Client for the WhatsApp Web sidecar (deploy/whatsapp, Node.js + Baileys). The sidecar runs on
+ * the internal Docker network only; every call carries the shared secret from the server .env.
+ */
+class WebSidecar
+{
+    private function http(int $timeout = 8): PendingRequest
+    {
+        return Http::baseUrl(rtrim((string) config('services.whatsapp.sidecar_url'), '/'))
+            ->withHeaders(['X-Sidecar-Secret' => (string) config('services.whatsapp.sidecar_secret')])
+            ->acceptJson()->timeout($timeout)->connectTimeout(3);
+    }
+
+    /** @return array{state: string, qr?: ?string, me?: ?string, error?: string} state: open | qr | connecting | closed | unreachable */
+    public function status(): array
+    {
+        if ((string) config('services.whatsapp.sidecar_secret') === '') {
+            return ['state' => 'unreachable', 'error' => 'WA_SIDECAR_SECRET is not set in the server .env.'];
+        }
+        try {
+            $res = $this->http(5)->get('/status');
+            if (! $res->successful()) {
+                return ['state' => 'unreachable', 'error' => 'HTTP '.$res->status()];
+            }
+            $s = (array) $res->json();
+            $state = in_array($s['state'] ?? '', ['open', 'qr', 'connecting', 'closed'], true) ? $s['state'] : 'connecting';
+            $qr = isset($s['qr']) && is_string($s['qr']) && str_starts_with($s['qr'], 'data:image/png;base64,') ? $s['qr'] : null;
+
+            return ['state' => $state, 'qr' => $qr, 'me' => isset($s['me']) ? WhatsAppConfig::e164((string) $s['me']) : null];
+        } catch (Throwable $e) {
+            return ['state' => 'unreachable', 'error' => 'The WhatsApp service is not running (start it with deploy/deploy.sh).'];
+        }
+    }
+
+    /** @return string provider message id */
+    /** @param int $delayMs wait with "typing…" shown before sending (bot replies feel human) */
+    public function sendText(string $e164, string $text, int $delayMs = 0): string
+    {
+        $res = $this->http(20 + intdiv(max(0, $delayMs), 1000))->post('/send', ['to' => ltrim($e164, '+'), 'text' => mb_substr($text, 0, 4000), 'delay_ms' => max(0, min(30000, $delayMs))]);
+        if (! $res->successful()) {
+            Cache::forget('wa.web.open');
+            throw new RuntimeException('WhatsApp Web: '.mb_substr((string) ($res->json('error') ?? 'HTTP '.$res->status()), 0, 200));
+        }
+
+        return (string) ($res->json('id') ?? '');
+    }
+
+    public function logout(): void
+    {
+        Cache::forget('wa.web.open');
+        $this->http(15)->post('/logout');
+    }
+
+    public function restart(): void
+    {
+        Cache::forget('wa.web.open');
+        $this->http(15)->post('/restart');
+    }
+}

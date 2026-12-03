@@ -1,13 +1,23 @@
 <x-layouts.admin title="AI assistant">
-    <p class="max-w-3xl text-sm text-ink-600">The assistant answers questions about your services, prices, booking and policies, using only your catalogue, FAQs and the notes below. It hands customers over to your team when it is unsure. If one provider fails, the next one in your order is tried. Keys are stored encrypted.</p>
+    <p class="max-w-3xl text-sm text-ink-600">The assistant answers questions about your services, prices, booking and policies, using only your catalogue, FAQs and the notes below. It hands customers over to your team when it is unsure. Keys are stored encrypted. Automatic rotation: when a key reaches its free limit (or a provider is down) it rests until the limit resets, and the next key or the next provider in your order answers instead. Put several free keys of one provider on separate lines to rotate between them too.</p>
     <p class="mt-2 text-sm">Status:
         @if ($enabled && $active)<span class="badge-success">On · {{ collect($active)->map(fn ($p) => $providers[$p]['label'])->implode(' → ') }}</span>
         @else<span class="badge-danger">Off (visitors get answers from the website guide)</span>@endif
     </p>
+    @php $cooling = collect($status)->filter(fn ($s) => $s['cooling_until']); @endphp
+    @if ($cooling->isNotEmpty())
+        <div class="mt-2 flex flex-wrap items-center gap-2 text-sm">
+            <span class="text-ink-600">Resting after a limit:</span>
+            @foreach ($cooling as $k => $st)
+                <span class="badge-ink">{{ $providers[$k]['label'] }}: {{ $st['ready'] }}/{{ $st['keys'] }} keys ready · until {{ \Illuminate\Support\Carbon::parse($st['cooling_until'])->timezone(config('app.display_timezone', 'Asia/Kolkata'))->format('H:i') }}</span>
+            @endforeach
+            @if ($canConfigure)<form method="POST" action="{{ route('admin.assistant.cooldowns') }}">@csrf<button class="btn-outline">Retry all now</button></form>@endif
+        </div>
+    @endif
     <div class="card mt-4 max-w-3xl border-gold-200 bg-gold-50 p-4 text-sm text-ink-800">
         <p class="font-semibold">How to switch on live AI in 2 minutes</p>
         <ol class="mt-2 list-decimal space-y-1 pl-5">
-            <li>Get a free key: <a href="https://console.groq.com/keys" rel="noopener" target="_blank">Groq</a> or <a href="https://aistudio.google.com/app/apikey" rel="noopener" target="_blank">Google Gemini</a> (Gemini also gives Google Search for internet answers).</li>
+            <li>Get free keys: <a href="https://console.groq.com/keys" rel="noopener" target="_blank">Groq</a>, <a href="https://aistudio.google.com/app/apikey" rel="noopener" target="_blank">Google Gemini</a> (also gives Google Search), <a href="https://z.ai/manage-apikey/apikey-list" rel="noopener" target="_blank">Z.ai GLM</a>, <a href="https://openrouter.ai/keys" rel="noopener" target="_blank">OpenRouter</a>, <a href="https://platform.minimax.io" rel="noopener" target="_blank">MiniMax</a>, <a href="https://console.mistral.ai/api-keys" rel="noopener" target="_blank">Mistral</a>, <a href="https://build.nvidia.com" rel="noopener" target="_blank">NVIDIA</a>. The more you add, the less often a limit is felt: reports, rashifal, translations and WhatsApp replies all share these keys.</li>
             <li>Paste it in the provider box below, tick that provider and "Assistant switched on", then Save.</li>
             <li>Press "Test". From then on the chat answers with AI, and Rashifal for today, the week, month and year is rewritten with AI automatically.</li>
         </ol>
@@ -19,7 +29,7 @@
             @csrf @method('PUT')
             <h2 id="ai-h" class="text-lg">Providers</h2>
             <label class="flex items-center gap-2 text-sm"><input type="hidden" name="enabled" value="0"><input type="checkbox" name="enabled" value="1" class="size-4 accent-ink-900" @checked($enabled)> Assistant switched on (website and app)</label>
-                @foreach ([['web_search', 'ai.web_search', 'Allow the assistant to search the internet (Gemini Google Search, OpenAI web search or Groq compound — whichever key is active)'], ['rashifal_enabled', 'ai.rashifal.enabled', 'Write Rashifal automatically every day, week, month and year from the real planetary transits'], ['rashifal_autopublish', 'ai.rashifal.autopublish', 'Publish AI Rashifal at once (untick to keep them as drafts for a publisher)']] as [$n, $k, $l])
+                @foreach ([['web_search', 'ai.web_search', 'Allow the assistant to search the internet (Gemini Google Search, OpenAI web search or Groq compound — whichever key is active)'], ['rashifal_enabled', 'ai.rashifal.enabled', 'Write Rashifal automatically every day, week, month and year from the real planetary transits'], ['rashifal_autopublish', 'ai.rashifal.autopublish', 'Publish AI Rashifal at once (untick to keep them as drafts for a publisher)'], ['reports_enabled', 'ai.reports.enabled', 'Write the first draft of every booked report with AI as soon as the customer\'s details arrive (the team reviews and approves before the customer sees it)'], ['whatsapp_bot', 'whatsapp.bot.enabled', 'Answer WhatsApp messages with AI (Admin › WhatsApp)']] as [$n, $k, $l])
                     <input type="hidden" name="{{ $n }}" value="0">
                     <label class="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" name="{{ $n }}" value="1" class="size-4 accent-ink-900" @checked(app(\App\Support\Settings\SettingsRepository::class)->get($k, true))> {{ $l }}</label>
                 @endforeach
@@ -27,10 +37,15 @@
             <div class="grid gap-5 lg:grid-cols-2">
                 @foreach ($providers as $k => $p)
                     <fieldset class="rounded-2xl border border-ink-200 p-4">
-                        <legend class="px-1 text-sm font-semibold">{{ $p['label'] }} @if ($p['configured'])<span class="badge-success ml-1">ready</span>@endif</legend>
+                        <legend class="px-1 text-sm font-semibold">{{ $p['label'] }} @if ($p['free'])<span class="badge-ink ml-1">free tier</span>@endif @if ($p['configured'])<span class="badge-success ml-1">ready · {{ $status[$k]['keys'] }} {{ $status[$k]['keys'] === 1 ? 'key' : 'keys' }}</span>@endif</legend>
                         <label class="flex items-center gap-2 text-sm"><input type="hidden" name="{{ $k }}_enabled" value="0"><input type="checkbox" name="{{ $k }}_enabled" value="1" class="size-4 accent-ink-900" @checked($p['enabled'])> Use {{ $p['label'] }}</label>
                         <div class="mt-3 grid gap-4 sm:grid-cols-2">
-                            <x-field :name="$k.'_key'" label="API key" type="password" :hint="($p['key_masked'] ? 'Saved: '.$p['key_masked'].'. ' : '').'Leave blank to keep.'" />
+                            <div>
+                                <label for="f-{{ $k }}_key" class="field-label">API key(s)</label>
+                                <textarea id="f-{{ $k }}_key" name="{{ $k }}_key" rows="2" maxlength="3000" autocomplete="off" spellcheck="false" class="input font-mono text-xs" placeholder="{{ $p['key_masked'] ? 'Saved: '.$p['key_masked'] : 'Paste key' }}"></textarea>
+                                <p class="mt-1 text-xs text-ink-600">One key per line to rotate. Leave blank to keep the saved keys. @if ($p['key_masked'])<label class="ml-1 inline-flex items-center gap-1"><input type="checkbox" name="{{ $k }}_clear" value="1" class="size-3"> remove saved keys</label>@endif</p>
+                                @error($k.'_key')<p class="field-error">{{ $message }}</p>@enderror
+                            </div>
                             <x-field :name="$k.'_model'" label="Model" :value="$p['current_model']" :hint="$p['model'] ? 'Default: '.$p['model'] : 'Required'" />
                             @if ($k === 'cloudflare')
                                 <x-field name="cloudflare_account_id" label="Cloudflare account ID" :value="$cfAccount" />
@@ -41,17 +56,19 @@
                 @endforeach
             </div>
             <fieldset>
-                <legend class="field-label">Order to try (first is used; the next ones are fallbacks)</legend>
+                <legend class="field-label">Order to try (first is used; the next ones take over automatically when a limit is reached)</legend>
                 <div class="mt-2 grid gap-3 sm:grid-cols-4">
-                    @php $ord = array_values(array_filter(explode(',', $order))); @endphp
-                    @for ($i = 0; $i < 4; $i++)
-                        <x-select :name="'order['.$i.']'" :label="($i + 1).'.'" :options="collect($providers)->map(fn ($p) => $p['label'])->all()" :value="$ord[$i] ?? array_keys($providers)[$i]" />
+                    @php
+                        $ord = array_values(array_filter(explode(',', $order), fn ($p) => isset($providers[$p])));
+                        $ord = array_values(array_unique(array_merge($ord, array_keys($providers))));
+                    @endphp
+                    @for ($i = 0; $i < count($providers); $i++)
+                        <x-select :name="'order['.$i.']'" :label="($i + 1).'.'" :options="collect($providers)->map(fn ($p) => $p['label'])->all()" :value="$ord[$i]" />
                     @endfor
                 </div>
             </fieldset>
             <div class="grid gap-4 sm:grid-cols-2">
-                <x-field name="daily_user" label="Questions per signed-in customer per day" type="number" :value="$limits['user']" />
-                <x-field name="daily_guest" label="Questions per visitor (not signed in) per day" type="number" :value="$limits['guest']" hint="0 = sign-in required" />
+                <x-field name="daily_user" label="Questions per signed-in customer per day" type="number" :value="$limits['user']" hint="Customers must sign in with a verified OTP to use the assistant." />
             </div>
             <button class="btn-primary">Save AI settings</button>
         </form>

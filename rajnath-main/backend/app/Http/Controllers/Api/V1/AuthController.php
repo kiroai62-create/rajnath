@@ -23,11 +23,33 @@ class AuthController extends Controller
 
     public function __construct(private CustomerAuth $auth, private OtpService $otp) {}
 
+    /** GET auth/options: which fields the sign-in screen must show. */
+    public function options(): JsonResponse
+    {
+        $sms = CustomerAuth::smsAvailable();
+
+        return response()->json(['data' => [
+            'default_method' => $sms ? 'sms' : 'email', 'sms_available' => $sms, 'email_available' => true,
+            'phone_required' => true, 'email_required' => ! $sms,
+            'whatsapp_consent_text' => 'Booking confirmations, report-ready alerts, payment links and reminders will come on WhatsApp to this mobile number. You can stop them any time from your profile.',
+        ]]);
+    }
+
+    /**
+     * POST auth/otp/start. New app: {phone, email?, whatsapp, method?}. Older app versions send
+     * {identifier} (email or mobile), which still works.
+     */
     public function start(Request $request): JsonResponse
     {
-        $data = $request->validate(['identifier' => ['required', 'string', 'max:190']]);
+        $data = $request->validate([
+            'phone' => ['nullable', 'string', 'max:24'], 'email' => ['nullable', 'string', 'max:190'],
+            'method' => ['nullable', 'in:sms,email'], 'whatsapp' => ['nullable', 'boolean'],
+            'identifier' => ['nullable', 'required_without_all:phone,email', 'string', 'max:190'],
+        ]);
         try {
-            $ref = $this->auth->start($data['identifier'], $request->ip());
+            $ref = empty($data['phone']) && empty($data['email'])
+                ? $this->auth->start((string) $data['identifier'], $request->ip())
+                : $this->auth->startWithPhone($data['phone'] ?? null, $data['email'] ?? null, (bool) ($data['whatsapp'] ?? false), $data['method'] ?? null, $request->ip())['ref'];
         } catch (OtpException $e) {
             return self::error($e->reason, $e->getMessage(), $e->reason === 'rate_limited' ? 429 : 422);
         }

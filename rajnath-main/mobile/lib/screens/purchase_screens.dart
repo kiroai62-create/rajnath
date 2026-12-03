@@ -24,7 +24,7 @@ Future<bool> ensureSignedIn(BuildContext context, AppState state, {String? reaso
       title: Text(tr('Please sign in')),
       content: Text(tr(reason ?? 'Sign in to continue. It only takes a one-time code.')),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('Not now'))),
+        TextButton(onPressed: () => Navigator.pop(c, false), child: Text(tr('Cancel'))),
         FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(tr('Sign in'))),
       ],
     ),
@@ -214,7 +214,11 @@ class _ServiceBuyScreenState extends State<ServiceBuyScreen> {
           // One child, so the coupon field below keeps its state when the total row appears.
           Column(children: [
             _PriceRow(label: tr('Price'), minor: (v['price_minor'] as num?)?.toInt()),
-            if (_coupon != null) _PriceRow(label: tr('To pay after coupon'), minor: (_coupon!['total_minor'] as num?)?.toInt()),
+            if (_coupon != null) _PriceRow(label: tr('Total after coupon'), minor: (_coupon!['total_minor'] as num?)?.toInt()),
+            if (v['advance_minor'] != null) ...[
+              _PriceRow(label: tr('Pay now ({0}% advance)', ['${v['advance_percent']}']), minor: (v['advance_minor'] as num?)?.toInt()),
+              Text(tr('The balance is paid after the work is ready. For reports you see a preview first.'), style: const TextStyle(fontSize: 12, color: ArjColors.ink600)),
+            ],
           ]),
           const SizedBox(height: 16),
           CouponField(key: const ValueKey('coupon'), api: widget.state.api, target: {'variant': '${v['ref']}'}, onChanged: (q) => setState(() => _coupon = q)),
@@ -462,6 +466,8 @@ class ServiceDetailsFormState extends State<ServiceDetailsForm> {
   late final _picker = widget.picker ?? ImagePicker();
   XFile? _left, _right;
   String _hand = 'right', _language = 'en', _location = 'online';
+  int? _period; // days ahead the predictions cover (null = the usual period of the report)
+  static const periods = {30: 'Next 30 days', 90: 'Next 3 months', 180: 'Next 6 months', 365: 'Next 1 year', 730: 'Next 2 years', 1095: 'Next 3 years', 1825: 'Next 5 years'};
   bool _consent = false;
   final _question = TextEditingController();
   final _gotra = TextEditingController();
@@ -557,7 +563,8 @@ class ServiceDetailsFormState extends State<ServiceDetailsForm> {
         if (_profileA == null) e['profile_a'] = 'Choose the birth details.';
         if (_two && (_profileB == null || _profileB == _profileA)) e['profile_b'] = 'Choose the second person.';
         if (widget.kind == 'question' && _question.text.trim().length < 5) e['question'] = 'Write your question.';
-        out.addAll({'profile_a': _profileA, if (_two) 'profile_b': _profileB, 'language': _language, if (_question.text.trim().isNotEmpty) 'question': _question.text.trim()});
+        out.addAll({'profile_a': _profileA, if (_two) 'profile_b': _profileB, 'language': _language, if (_question.text.trim().isNotEmpty) 'question': _question.text.trim(),
+          if (_period != null && widget.kind == 'report') 'period_days': '$_period'});
         if (_printed) {
           if (!isValidIndianMobile(phone)) e['delivery_phone'] = 'Enter a 10-digit mobile number.';
           if (_address.text.trim().length < 5) e['delivery_address'] = 'Enter the house, street and area.';
@@ -689,6 +696,15 @@ class ServiceDetailsFormState extends State<ServiceDetailsForm> {
             ],
           ],
           gap, lang, gap,
+          if (widget.kind == 'report') ...[
+            DropdownButtonFormField<int?>(
+              initialValue: _period, isExpanded: true,
+              decoration: InputDecoration(labelText: tr('Predictions for'), errorText: trn(errors['period_days'])),
+              items: [DropdownMenuItem<int?>(value: null, child: Text(tr('The usual period for this report'))), for (final e in periods.entries) DropdownMenuItem<int?>(value: e.key, child: Text(tr(e.value)))],
+              onChanged: (v) => setState(() => _period = v),
+            ),
+            gap,
+          ],
           TextField(controller: _question, maxLines: 3, maxLength: 2000, decoration: InputDecoration(labelText: trn(widget.kind == 'question' ? 'Your question' : 'Anything to focus on (optional)'), errorText: trn(errors['question']))),
           if (_printed) ...[
             gap,

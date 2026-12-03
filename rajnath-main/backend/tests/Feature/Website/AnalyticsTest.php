@@ -116,7 +116,7 @@ class AnalyticsTest extends TestCase
         $bot = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)'])->get('/faq');
         $this->assertStringNotContainsString('arj-pv', (string) $bot->getContent());
 
-        $f = $this->asStaff($this->makeStaff(['owner']))->get(route('admin.analytics.website'))->assertOk()->assertSee('Counted like Google Analytics')->viewData('filtered');
+        $f = $this->asStaff($this->makeStaff(['owner']))->get(route('admin.analytics.website'))->assertOk()->assertSee('Real visitors only')->viewData('filtered');
         $this->assertSame(1, $f['bots']);
         $this->assertSame(1, $f['confirmed']);
         $this->assertGreaterThanOrEqual(3, $f['served']);

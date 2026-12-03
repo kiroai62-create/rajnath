@@ -20,6 +20,15 @@
             @if (($snap['bonus_minor'] ?? 0) > 0)<div class="flex justify-between gap-3"><dt class="text-ink-600">Bonus credit</dt><dd>{{ \App\Support\Money::format((int) $snap['bonus_minor']) }}</dd></div>@endif
             @foreach ($refunds as $r)<div class="flex justify-between gap-3 text-success-700"><dt>Refunded ({{ $r->destination === 'wallet' ? 'to wallet' : 'to original payment' }})</dt><dd>−{{ \App\Support\Money::format((int) $r->amount_minor) }}</dd></div>@endforeach
         </dl>
+        @php $planNote = \App\Domain\Payments\PaymentPlan::describe($o); $due = \App\Domain\Payments\PaymentPlan::balanceDue($o); @endphp
+        @if ($planNote)<p class="mt-4 rounded-xl bg-ivory-100 p-3 text-sm">{{ $planNote }}@if (isset($snap['payment_plan']['full_minor'])) · Full price {{ \App\Support\Money::format((int) $snap['payment_plan']['full_minor']) }}@endif</p>@endif
+        @if ($due > 0)
+            <form method="POST" action="{{ route('checkout.balance', $o->ref) }}" class="mt-3 flex flex-wrap items-center gap-3">
+                @csrf
+                <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="use_wallet" value="1" class="size-4 accent-ink-900"> Use my wallet balance</label>
+                <button class="btn-outline">Pay balance {{ \App\Support\Money::format($due) }}</button>
+            </form>
+        @endif
         @if ($payment)<p class="mt-4 text-xs text-ink-600">Payment reference: {{ $payment->provider_payment_id }}</p>@endif
         @foreach (\Illuminate\Support\Facades\DB::table('invoices')->where('order_id', $o->id)->orderBy('id')->get() as $inv)
             <p class="mt-3 text-sm">{{ $inv->type === 'invoice' ? 'Tax invoice' : 'Credit note' }} {{ $inv->number }} ·

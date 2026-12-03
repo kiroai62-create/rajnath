@@ -6,6 +6,8 @@ use App\Domain\Astro\KundliService;
 use App\Domain\Astro\Matching;
 use App\Domain\Notify\Notifier;
 use App\Domain\Notify\StaffAlerts;
+use App\Domain\Payments\PaymentPlan;
+use App\Jobs\DraftReportWithAi;
 use App\Domain\Reviews\Reviews;
 use App\Models\BirthProfile;
 use App\Models\User;
@@ -17,10 +19,11 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Expert-prepared personalised reports. After payment the customer chooses birth profile(s);
- * the system calculates the chart(s) (Swiss Ephemeris) and attaches them; Acharya Ji's team writes
- * each report-specific section; the customer reads and prints/saves it as PDF.
- * Reports are labelled "prepared by Acharya Ji's team" — they are not auto-generated text.
+ * Personalised reports. After the booking the customer chooses birth profile(s) and, for timed
+ * reports such as Varshphal, how many days ahead to cover; the system calculates the chart(s)
+ * (Swiss Ephemeris) and the AI writes a first draft of every section at once (ReportDrafter).
+ * Acharya Ji's team reviews, edits and approves the draft; only then does the customer see it.
+ * Reports booked with an advance show a preview until the balance is paid, then the full PDF.
  */
 class ReportJobs
 {
@@ -39,6 +42,39 @@ class ReportJobs
     ];
 
     public const DEFAULT = ['overview' => 'Overview', 'analysis' => 'Detailed analysis', 'timing' => 'Timing', 'remedies' => 'Remedies and guidance'];
+
+    /** Longest prediction period a customer may ask for (5 years). */
+    public const MAX_PERIOD_DAYS = 1825;
+
+    /** Reports whose predictions cover a period chosen by the customer, with the default length in days. */
+    public const PERIOD_DEFAULTS = ['varshphal-yearly-report' => 365, 'sade-sati-report' => 1095, 'career-report' => 365, 'dhanyog-finance-report' => 365, 'love-report' => 365];
+
+    public static function defaultPeriod(string $slug): ?int
+    {
+        return self::PERIOD_DEFAULTS[$slug] ?? null;
+    }
+
+    /** Whether the customer is asked how many days ahead the report should cover. */
+    public static function hasPeriod(string $slug): bool
+    {
+        return isset(self::PERIOD_DEFAULTS[$slug]) || ! str_starts_with($slug, 'ask-');
+    }
+
+    /** "Next 90 days", "Next 2 years"… */
+    public static function periodLabel(?int $days): ?string
+    {
+        if (! $days) {
+            return null;
+        }
+        if ($days % 365 === 0) {
+            return 'Next '.($days / 365).' '.($days === 365 ? 'year' : 'years');
+        }
+        if ($days % 30 === 0 && $days >= 60) {
+            return 'Next '.($days / 30).' months';
+        }
+
+        return 'Next '.$days.' '.($days === 1 ? 'day' : 'days');
+    }
 
     public function __construct(private KundliService $kundli, private AuditLogger $audit) {}
 
@@ -95,15 +131,16 @@ class ReportJobs
         $u = $d ? User::find($order->user_id) : null;
         if ($u) {
             try {
-                $this->submitDetails(DB::table('report_jobs')->where('order_id', $order->id)->first(), $u, $d['profiles'], $d['language'], $d['question'], $d['delivery'] ?? null);
+                $this->submitDetails(DB::table('report_jobs')->where('order_id', $order->id)->first(), $u, $d['profiles'], $d['language'], $d['question'], $d['delivery'] ?? null, $d['period_days'] ?? null);
             } catch (\Throwable $e) {
                 report($e); // the customer is asked for the details again from the report page
             }
         }
     }
 
-    public function submitDetails(object $job, User $u, array $profileRefs, string $language, ?string $question, ?array $delivery = null): void
+    public function submitDetails(object $job, User $u, array $profileRefs, string $language, ?string $question, ?array $delivery = null, ?int $periodDays = null): void
     {
+        $periodDays = $periodDays ? max(1, min(self::MAX_PERIOD_DAYS, $periodDays)) : self::defaultPeriod($job->offering_slug);
         abort_unless($job->user_id === $u->id, 404);
         if ($job->status !== 'awaiting_details') {
             throw ValidationException::withMessages(['profile_a' => 'Details were already submitted.']);
@@ -134,12 +171,17 @@ class ReportJobs
         DB::table('report_jobs')->where('id', $job->id)->update([
             'subjects' => json_encode(array_map(fn ($p) => $p->toApi(), $profiles), JSON_UNESCAPED_UNICODE),
             'chart' => json_encode(['charts' => $charts] + $extra, JSON_UNESCAPED_UNICODE),
-            'language' => $language, 'question' => $question, 'status' => 'in_preparation', 'updated_at' => now(),
+            'language' => $language, 'question' => $question, 'status' => 'in_preparation', 'period_days' => $periodDays, 'updated_at' => now(),
             'delivery' => $delivery ? Crypt::encryptString(json_encode($delivery, JSON_UNESCAPED_UNICODE)) : null,
         ]);
         $this->audit->record('report.details_submitted', null, ['job' => $job->ref], $u);
-        app(Notifier::class)->send($u, 'report', 'Report details received', 'Thank you. Your report is being prepared and we will notify you when the PDF is ready.', $job->ref, route('account.reports.show', $job->ref));
-        app(StaffAlerts::class)->send('reports.fulfil', 'Report to prepare', $u->name.' submitted details for report '.$job->ref.' ('.$job->offering_slug.').', route('admin.ops.report', $job->ref));
+        app(Notifier::class)->send($u, 'report', 'Report details received', 'Thank you. Your report is being prepared and we will notify you when it is ready.', $job->ref, route('account.reports.show', $job->ref));
+        if (app(ReportDrafter::class)->available()) {
+            // The AI writes the first draft right away; the team is alerted when it is ready to review.
+            DraftReportWithAi::dispatch((int) $job->id)->afterCommit();
+        } else {
+            app(StaffAlerts::class)->send('reports.fulfil', 'Report to prepare', $u->name.' submitted details for report '.$job->ref.' ('.$job->offering_slug.'). AI is off, so please write it by hand.', route('admin.ops.report', $job->ref));
+        }
     }
 
     public function save(object $job, array $sections, bool $complete, User $staff): void
@@ -159,8 +201,15 @@ class ReportJobs
             'status' => $complete ? 'completed' : 'in_preparation', 'completed_at' => $complete ? now() : null, 'updated_at' => now()]);
         $this->audit->record($complete ? 'report.completed' : 'report.draft_saved', null, ['job' => $job->ref], $staff);
         if ($complete) {
+            DB::table('report_jobs')->where('id', $job->id)->update(['approved_by' => $staff->id, 'approved_at' => now()]);
             app(Reviews::class)->invite((int) $job->order_id);
-            app(Notifier::class)->send($job->user_id, 'report', 'Your report is ready', 'Your report from '.config('brand')['brand.name'].' is ready to read and save as PDF.', $job->ref, route('account.reports.show', $job->ref));
+            $order = DB::table('orders')->find($job->order_id);
+            $due = $order ? PaymentPlan::balanceDue($order) : 0;
+            app(Notifier::class)->send($job->user_id, 'report', 'Your report is ready',
+                $due > 0
+                    ? 'Your report from '.config('brand')['brand.name'].' has been checked and approved by Acharya Ji\'s team. See the preview now, and pay the balance of ₹'.number_format($due / 100, 2).' to download the complete PDF.'
+                    : 'Your report from '.config('brand')['brand.name'].' has been checked and approved by Acharya Ji\'s team. It is ready to read and download as PDF.',
+                $job->ref, route('account.reports.show', $job->ref));
         }
     }
 }

@@ -68,6 +68,8 @@ class ServiceDetails
                 'profile_b' => [ReportJobs::needsTwo((string) $v->offering?->slug) ? 'required' : 'nullable', 'string', 'size:26', 'different:profile_a'],
                 'language' => ['required', Rule::in(['en', 'hi'])],
                 'question' => [$kind === 'question' ? 'required' : 'nullable', 'string', 'min:'.($kind === 'question' ? 5 : 0), 'max:2000'],
+                // How many days ahead the predictions should cover (e.g. Varshphal for 90 days or 2 years).
+                'period_days' => ['nullable', 'integer', 'min:1', 'max:'.ReportJobs::MAX_PERIOD_DAYS],
             ] + (ReportJobs::printed((string) $v->offering?->slug) ? ReportJobs::deliveryRules() : []),
             'visit' => [
                 'address' => [$v->mode === 'onsite' ? 'required' : 'nullable', 'string', 'max:400'], 'city' => [$v->mode === 'onsite' ? 'required' : 'nullable', 'string', 'max:80'],
@@ -125,7 +127,8 @@ class ServiceDetails
                         throw ValidationException::withMessages(['profile_a' => $p->name.': a birth time is needed for this report. Edit the profile and add the time.']);
                     }
                 }
-                $details['report'] = ['profiles' => $refs, 'language' => $d['language'], 'question' => $d['question'] ?? null, 'delivery' => ReportJobs::delivery($d)];
+                $details['report'] = ['profiles' => $refs, 'language' => $d['language'], 'question' => $d['question'] ?? null, 'delivery' => ReportJobs::delivery($d),
+                    'period_days' => isset($d['period_days']) ? (int) $d['period_days'] : null];
                 break;
             case 'visit':
                 $details['visit'] = Crypt::encryptString(json_encode(['address' => $d['address'] ?? null, 'city' => $d['city'] ?? null,

@@ -23,6 +23,7 @@ if [ ! -f "$ENVF" ]; then
     -e "s|^DB_PASSWORD=.*|DB_PASSWORD=$DBP|" \
     -e "s|^MARIADB_PASSWORD=.*|MARIADB_PASSWORD=$DBP|" \
     -e "s|^MARIADB_ROOT_PASSWORD=.*|MARIADB_ROOT_PASSWORD=$(rand 40)|" \
+    -e "s|^WA_SIDECAR_SECRET=.*|WA_SIDECAR_SECRET=$(rand 48)|" \
     -e "s|^ADMIN_EMAIL=.*|ADMIN_EMAIL=$EMAIL|" \
     -e "s|^ADMIN_NAME=.*|ADMIN_NAME=\"$NAME\"|" \
     "$ENVF"

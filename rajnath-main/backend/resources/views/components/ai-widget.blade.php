@@ -42,11 +42,15 @@
         </div>
         <div class="border-t border-ink-200/60 bg-white p-3">
             <p class="field-error mb-2" role="alert" x-show="error" x-text="error"></p>
+            @if (auth()->check())
             <form class="flex items-end gap-2" @submit.prevent="send">
                 <label for="ai-w-message" class="sr-only">{{ __('Your question') }}</label>
                 <textarea id="ai-w-message" x-model="draft" @keydown="onKey" rows="1" maxlength="1000" class="input min-h-11 resize-none" placeholder="{{ __('Ask anything…') }}"></textarea>
                 <button class="btn-gold min-h-11 px-4" :disabled="cannotSend" aria-label="{{ __('Send') }}"><svg aria-hidden="true" class="size-5" viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4 21 12 3.4 3.6l-.01 6.53L15 12 3.39 13.87z"/></svg></button>
             </form>
+            @else
+                <a href="{{ route('account.sign-in', ['next' => '/'.ltrim(request()->path(), '/')]) }}" class="btn-gold w-full">{{ __('Sign in with OTP to chat') }}</a>
+            @endif
             <div class="mt-2 flex items-center justify-between gap-2 text-[0.7rem] leading-4 text-ink-600">
                 <span>{{ __('AI answers may be imperfect. Not medical, legal or financial advice.') }}</span>
                 <a x-show="handoff" class="shrink-0 font-semibold" href="{{ auth()->check() && ! auth()->user()->isStaff() ? route('account.support.index') : route('contact') }}">{{ __('Talk to our team') }}</a>

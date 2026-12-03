@@ -7,6 +7,7 @@ use App\Http\Controllers\FileLinkController;
 use App\Http\Controllers\HealthController;
 use App\Http\Controllers\ProviderWebhookController;
 use App\Http\Controllers\RazorpayWebhookController;
+use App\Http\Controllers\WhatsAppWebhookController;
 use App\Http\Controllers\Staff\StaffAuthController;
 use App\Http\Controllers\Web;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
@@ -16,11 +17,12 @@ use Illuminate\Support\Facades\Route;
 Route::get('/', [Web\SiteController::class, 'home'])->name('home');
 Route::get('/services', [Web\SiteController::class, 'services'])->name('services.index');
 Route::get('/services/{slug}', [Web\SiteController::class, 'service'])->name('services.show');
-Route::post('/enquiries', [Web\SiteController::class, 'enquire'])->middleware('throttle:enquiry')->name('enquiries.store');
+// Enquiries, puja requests and the AI chat need a customer signed in with a verified OTP (no guest mode).
+Route::post('/enquiries', [Web\SiteController::class, 'enquire'])->middleware(['customer', 'throttle:enquiry'])->name('enquiries.store');
 Route::get('/enquiries/{ref}/received', [Web\SiteController::class, 'thanks'])->name('enquiry.thanks');
 Route::get('/ads.txt', Web\AdsTxtController::class)->name('ads.txt');
 Route::get('/puja', [Web\PujaRequestController::class, 'create'])->name('puja-request.create');
-Route::post('/puja', [Web\PujaRequestController::class, 'store'])->middleware('throttle:enquiry')->name('puja-request.store');
+Route::post('/puja', [Web\PujaRequestController::class, 'store'])->middleware(['customer', 'throttle:enquiry'])->name('puja-request.store');
 Route::get('/puja/{ref}/received', [Web\PujaRequestController::class, 'thanks'])->name('puja-request.thanks');
 Route::get('/faq', [Web\SiteController::class, 'faq'])->name('faq');
 Route::get('/rashifal', [Web\ContentController::class, 'rashifal'])->name('rashifal');
@@ -155,11 +157,16 @@ Route::middleware('customer')->prefix('checkout')->name('checkout.')->group(func
     Route::post('/', [Web\PaymentController::class, 'buy'])->middleware('throttle:checkout')->name('buy');
     Route::get('details/{variant}', [Web\PaymentController::class, 'details'])->name('details');
     Route::post('details/{variant}', [Web\PaymentController::class, 'submitDetails'])->middleware('throttle:checkout')->name('details.submit');
+    Route::post('balance/{ref}', [Web\PaymentController::class, 'payBalance'])->middleware('throttle:checkout')->name('balance');
     Route::get('{ref}', [Web\PaymentController::class, 'show'])->name('show');
     Route::post('{ref}/verify', [Web\PaymentController::class, 'verify'])->name('verify');
     Route::post('{ref}/cancel', [Web\PaymentController::class, 'cancel'])->name('cancel');
 });
 Route::post('/webhooks/razorpay', RazorpayWebhookController::class)->withoutMiddleware([ValidateCsrfToken::class])->name('webhooks.razorpay');
+// WhatsApp: Meta Cloud API (verify + signed events) and the WhatsApp Web sidecar (shared secret).
+Route::get('/webhooks/whatsapp/cloud', [WhatsAppWebhookController::class, 'verify'])->middleware('throttle:30,1')->name('webhooks.whatsapp.verify');
+Route::post('/webhooks/whatsapp/cloud', [WhatsAppWebhookController::class, 'cloud'])->withoutMiddleware([ValidateCsrfToken::class])->middleware('throttle:600,1')->name('webhooks.whatsapp.cloud');
+Route::post('/webhooks/whatsapp/web', [WhatsAppWebhookController::class, 'web'])->withoutMiddleware([ValidateCsrfToken::class])->middleware('throttle:600,1')->name('webhooks.whatsapp.web');
 Route::get('/files/{kind}/{ref}', FileLinkController::class)->whereIn('kind', FileLinkController::KINDS)
     ->middleware(['signed', 'throttle:60,1'])->name('files.show');
 Route::post('/webhooks/razorpayx', [ProviderWebhookController::class, 'razorpayx'])->withoutMiddleware([ValidateCsrfToken::class])->middleware('throttle:60,1')->name('webhooks.razorpayx');
@@ -203,6 +210,12 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::get('calling', [Admin\CallingController::class, 'edit'])->name('calling.edit');
     Route::get('calling/google/callback', [Admin\CallingController::class, 'googleCallback'])->name('calling.google.callback');
     Route::get('assistant', [Admin\IntegrationsController::class, 'assistant'])->name('assistant.edit');
+    Route::get('whatsapp', [Admin\WhatsAppController::class, 'edit'])->name('whatsapp.edit');
+    Route::get('whatsapp/web/status', [Admin\WhatsAppController::class, 'webStatus'])->middleware('throttle:60,1')->name('whatsapp.web.status');
+    Route::get('whatsapp/inbox', [Admin\WhatsAppController::class, 'inbox'])->name('whatsapp.inbox');
+    Route::get('whatsapp/inbox/{id}', [Admin\WhatsAppController::class, 'show'])->whereNumber('id')->name('whatsapp.inbox.show');
+    Route::post('whatsapp/inbox/{id}/reply', [Admin\WhatsAppController::class, 'reply'])->whereNumber('id')->middleware('throttle:30,1')->name('whatsapp.inbox.reply');
+    Route::post('whatsapp/inbox/{id}/toggle', [Admin\WhatsAppController::class, 'toggle'])->whereNumber('id')->name('whatsapp.inbox.toggle');
     Route::post('assistant/knowledge', [Admin\IntegrationsController::class, 'saveKnowledge'])->name('assistant.knowledge');
     Route::get('assistant/conversations/{ref}', [Admin\IntegrationsController::class, 'conversation'])->name('assistant.conversation');
     Route::get('health', Admin\HealthController::class)->name('health');
@@ -291,6 +304,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
         Route::get('reports', 'reports')->name('ops.reports');
         Route::get('reports/{ref}', 'report')->name('ops.report');
         Route::post('reports/{ref}', 'saveReport')->name('ops.report.save');
+        Route::post('reports/{ref}/ai-draft', 'redraftReport')->middleware('throttle:admin-ai')->name('ops.report.ai');
         Route::get('support', 'tickets')->name('ops.tickets');
         Route::get('support/{ref}', 'ticket')->name('ops.ticket');
         Route::post('support/{ref}', 'ticketReply')->name('ops.ticket.reply');
@@ -371,6 +385,10 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
         Route::post('push/test', [Admin\IntegrationsController::class, 'testPush'])->middleware('throttle:provider-test')->name('push.test');
         Route::put('assistant', [Admin\IntegrationsController::class, 'saveAssistant'])->name('assistant.save');
         Route::post('assistant/test', [Admin\IntegrationsController::class, 'testAssistant'])->middleware('throttle:provider-test')->name('assistant.test');
+        Route::post('assistant/cooldowns', [Admin\IntegrationsController::class, 'resetAiCooldowns'])->name('assistant.cooldowns');
+        Route::put('whatsapp', [Admin\WhatsAppController::class, 'update'])->name('whatsapp.save');
+        Route::post('whatsapp/web', [Admin\WhatsAppController::class, 'webAction'])->middleware('throttle:provider-test')->name('whatsapp.web.action');
+        Route::post('whatsapp/test', [Admin\WhatsAppController::class, 'test'])->middleware('throttle:provider-test')->name('whatsapp.test');
         Route::post('practitioners/invite', [Admin\PractitionerController::class, 'invite'])->name('practitioners.invite');
         Route::post('commission/{id}/decision', [Admin\PractitionerController::class, 'decideCommission'])->whereNumber('id')->name('practitioners.commission.decide');
         Route::post('payouts/{ref}', [Admin\PractitionerController::class, 'payoutAction'])->name('payouts.action');

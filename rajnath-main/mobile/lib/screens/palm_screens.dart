@@ -90,6 +90,8 @@ class _PalmDetailScreenState extends State<PalmDetailScreen> {
                 ),
               if (p['status'] == 'completed') ...[
                 if (p['completed_at'] != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr('Completed {0}', [formatWhen(p['completed_at'], pattern: 'd MMM yyyy')]), style: const TextStyle(color: ArjColors.ink600))),
+                if (p['preview'] == true && p['order_ref'] != null)
+                  BalanceDueCard(state: widget.state, orderRef: '${p['order_ref']}', dueMinor: (p['balance_due_minor'] as num?)?.toInt() ?? 0, what: 'reading', onPaid: () => setState(() => _v++)),
                 if (p['pdf_url'] != null) Padding(padding: const EdgeInsets.only(top: 12), child: Align(alignment: Alignment.centerLeft, child: pdfButton(context, widget.state, '/palmistry/${widget.ref}'))),
                 SectionsView((p['sections'] as List?) ?? const []),
               ],

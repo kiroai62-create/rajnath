@@ -21,6 +21,7 @@ import 'screens/review_screens.dart';
 import 'screens/routing.dart';
 import 'screens/services_screens.dart';
 import 'screens/showcase_screens.dart';
+import 'screens/sign_in_screen.dart';
 import 'screens/store_screens.dart';
 import 'screens/tool_screens.dart';
 import 'state/app_state.dart';
@@ -68,8 +69,23 @@ class ArjApp extends StatelessWidget {
           locale: Locale(locale),
           supportedLocales: [for (final l in AppState.localeNames.keys) Locale(l)],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          home: ListenableBuilder(listenable: state, builder: (_, _) => HomeShell(state: state)),
+          // No guest mode: the app opens on the OTP sign-in until the customer is signed in.
+          home: ListenableBuilder(listenable: state, builder: (_, _) => !state.ready
+              ? const _Splash()
+              : state.signedIn ? HomeShell(state: state) : SignInScreen(state: state, gate: true)),
         ),
+      );
+}
+
+class _Splash extends StatelessWidget {
+  const _Splash();
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Image.asset('assets/images/logo-full.png', width: 220),
+          const SizedBox(height: 24),
+          const CircularProgressIndicator(),
+        ])),
       );
 }
 

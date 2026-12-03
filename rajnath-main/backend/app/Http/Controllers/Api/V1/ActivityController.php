@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Domain\Booking\Slots;
 use App\Domain\Meetings\LiveKit;
 use App\Domain\Palmistry\PalmReadings;
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Puja\PujaBookings;
 use App\Domain\Reports\ReportJobs;
 use App\Http\Controllers\Controller;
@@ -26,9 +27,12 @@ class ActivityController extends Controller
         return $row;
     }
 
-    private static function sections(array $defs, ?string $json): array
+    private static function sections(array $defs, ?string $json, bool $preview = false): array
     {
         $s = $json ? json_decode($json, true) : [];
+        if ($preview) {
+            $s = PaymentPlan::previewSections(array_intersect_key(array_replace(array_fill_keys(array_keys($defs), ''), (array) $s), $defs));
+        }
 
         return collect($defs)->map(fn ($title, $k) => ['title' => $title, 'body' => (string) ($s[$k] ?? '')])->filter(fn ($x) => $x['body'] !== '')->values()->all();
     }
@@ -76,13 +80,26 @@ class ActivityController extends Controller
     }
 
     // ---------- palmistry ----------
+    /** Balance information shared by reports and palm readings. */
+    private static function payment(object $row): array
+    {
+        $order = DB::table('orders')->find($row->order_id);
+        $due = $order ? PaymentPlan::balanceDue($order) : 0;
+
+        return ['balance_due_minor' => $due, 'unlocked' => $due === 0, 'order_ref' => $order?->ref];
+    }
+
     private function palm(object $p): array
     {
+        $pay = self::payment($p);
+        $done = $p->status === 'completed';
+
         return ['ref' => $p->ref, 'status' => $p->status, 'staff_note' => $p->status === 'needs_new_photos' ? $p->staff_note : null,
             'can_upload' => in_array($p->status, ['awaiting_photos', 'needs_new_photos'], true),
-            'sections' => $p->status === 'completed' ? self::sections(PalmReadings::SECTIONS, $p->report) : [],
+            'sections' => $done ? self::sections(PalmReadings::SECTIONS, $p->report, ! $pay['unlocked']) : [],
+            'preview' => $done && ! $pay['unlocked'],
             'completed_at' => CommerceController::iso($p->completed_at),
-            'pdf_url' => $p->status === 'completed' ? FileLinkController::url('palm', $p->ref, (int) $p->user_id) : null];
+            'pdf_url' => $done && $pay['unlocked'] ? FileLinkController::url('palm', $p->ref, (int) $p->user_id) : null] + $pay;
     }
 
     public function palms(Request $r): JsonResponse
@@ -113,9 +130,15 @@ class ActivityController extends Controller
     {
         $title = DB::table('offerings as o')->join('offering_translations as t', fn ($x) => $x->on('t.offering_id', '=', 'o.id')->where('t.locale', 'en'))->where('o.slug', $j->offering_slug)->value('t.title');
 
+        $pay = self::payment($j);
+        $done = $j->status === 'completed';
+
         return ['ref' => $j->ref, 'title' => $title, 'status' => $j->status, 'needs_two_profiles' => ReportJobs::needsTwo($j->offering_slug), 'needs_address' => ReportJobs::printed($j->offering_slug),
-            'sections' => $j->status === 'completed' ? self::sections(ReportJobs::sections($j->offering_slug), $j->sections) : [], 'completed_at' => CommerceController::iso($j->completed_at),
-            'pdf_url' => $j->status === 'completed' ? FileLinkController::url('report', $j->ref, (int) $j->user_id) : null];
+            'has_period' => ReportJobs::hasPeriod($j->offering_slug), 'default_period_days' => ReportJobs::defaultPeriod($j->offering_slug),
+            'period_days' => $j->period_days ?? null, 'period_label' => ReportJobs::periodLabel($j->period_days ?? null),
+            'sections' => $done ? self::sections(ReportJobs::sections($j->offering_slug), $j->sections, ! $pay['unlocked']) : [], 'completed_at' => CommerceController::iso($j->completed_at),
+            'preview' => $done && ! $pay['unlocked'],
+            'pdf_url' => $done && $pay['unlocked'] ? FileLinkController::url('report', $j->ref, (int) $j->user_id) : null] + $pay;
     }
 
     public function reports(Request $r): JsonResponse
@@ -133,8 +156,9 @@ class ActivityController extends Controller
         $j = $this->own('report_jobs', $ref, $r);
         $two = ReportJobs::needsTwo($j->offering_slug);
         $d = $r->validate(['profile_a' => ['required', 'string', 'size:26'], 'profile_b' => [$two ? 'required' : 'nullable', 'string', 'size:26', 'different:profile_a'],
-            'language' => ['required', Rule::in(['en', 'hi'])], 'question' => ['nullable', 'string', 'max:2000']] + (ReportJobs::printed($j->offering_slug) ? ReportJobs::deliveryRules() : []));
-        $jobs->submitDetails($j, $r->user(), array_values(array_filter([$d['profile_a'], $two ? $d['profile_b'] : null])), $d['language'], $d['question'] ?? null, ReportJobs::delivery($d));
+            'language' => ['required', Rule::in(['en', 'hi'])], 'question' => ['nullable', 'string', 'max:2000'],
+            'period_days' => ['nullable', 'integer', 'min:1', 'max:'.ReportJobs::MAX_PERIOD_DAYS]] + (ReportJobs::printed($j->offering_slug) ? ReportJobs::deliveryRules() : []));
+        $jobs->submitDetails($j, $r->user(), array_values(array_filter([$d['profile_a'], $two ? $d['profile_b'] : null])), $d['language'], $d['question'] ?? null, ReportJobs::delivery($d), isset($d['period_days']) ? (int) $d['period_days'] : null);
 
         return response()->json(['data' => $this->report(DB::table('report_jobs')->find($j->id))]);
     }

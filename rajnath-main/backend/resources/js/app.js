@@ -154,6 +154,46 @@ Alpine.data('placePicker', () => ({
     close() { setTimeout(() => { this.open = false; }, 150); },
 }));
 
+// Admin › WhatsApp automation (QR mode): polls the connection state and shows the QR code to scan.
+Alpine.data('waQr', () => ({
+    state: 'loading', qr: '', me: '', error: '', timer: null,
+    init() { this.poll(); this.timer = setInterval(() => this.poll(), 4000); },
+    destroy() { clearInterval(this.timer); },
+    async poll() {
+        try {
+            const r = await fetch(this.$el.dataset.url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+            const d = await r.json();
+            this.state = d.state || 'unreachable'; this.qr = d.qr || ''; this.me = d.me || ''; this.error = d.error || '';
+        } catch (e) { this.state = 'unreachable'; this.qr = ''; }
+    },
+    get hasQr() { return this.qr !== '' && this.state === 'qr'; },
+    get isOpen() { return this.state === 'open'; },
+    get hasError() { return this.error !== ''; },
+    get label() {
+        return ({ open: 'Connected', qr: 'Scan this QR code: WhatsApp › Linked devices › Link a device', connecting: 'Connecting…', closed: 'Disconnected — restart to get a new QR code', unreachable: 'WhatsApp service not reachable', loading: 'Checking…' })[this.state] || this.state;
+    },
+}));
+
+// Admin › WhatsApp inbox conversation: starts at the newest message, quick replies, Enter to send,
+// and refreshes every 25 s unless the team member is typing or reading older messages.
+Alpine.data('waChat', () => ({
+    editing: false, timer: null,
+    init() {
+        const log = this.$refs.log; if (log) log.scrollTop = log.scrollHeight;
+        this.timer = setInterval(() => {
+            const l = this.$refs.log;
+            const reading = l && l.scrollHeight - l.clientHeight - l.scrollTop > 60;
+            if (!this.editing && !reading && !String(window.getSelection())) window.location.reload();
+        }, 25000);
+    },
+    destroy() { clearInterval(this.timer); },
+    typing() { this.editing = this.$refs.text.value.trim() !== ''; },
+    useQuick(e) { this.$refs.text.value = e.currentTarget.dataset.t; this.editing = true; this.$refs.text.focus(); },
+    onKey(e) {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (this.$refs.text.value.trim()) this.$refs.form.submit(); }
+    },
+}));
+
 // Disables the "resend code" button until the cooldown ends.
 Alpine.data('countdown', () => ({
     left: 0,

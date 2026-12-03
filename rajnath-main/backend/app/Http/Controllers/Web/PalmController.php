@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Web;
 
 use App\Domain\Palmistry\PalmReadings;
+use App\Domain\Payments\PaymentPlan;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -32,8 +33,14 @@ class PalmController extends Controller
     public function show(Request $request, string $ref): View
     {
         $r = $this->mine($request, $ref);
+        $order = DB::table('orders')->find($r->order_id);
+        $due = $order ? PaymentPlan::balanceDue($order) : 0;
+        $report = $r->report ? json_decode($r->report, true) : null;
+        if ($report && $due > 0) {
+            $report = PaymentPlan::previewSections(array_replace(array_fill_keys(array_keys(PalmReadings::SECTIONS), ''), $report));
+        }
 
-        return view('account.palm.show', ['r' => $r, 'report' => $r->report ? json_decode($r->report, true) : null]);
+        return view('account.palm.show', ['r' => $r, 'report' => $report, 'order' => $order, 'due' => $due]);
     }
 
     public function upload(Request $request, string $ref): RedirectResponse

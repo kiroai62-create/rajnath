@@ -47,7 +47,7 @@ class OtpService
     }
 
     /** @throws OtpException */
-    public function issue(string $channel, string $destination, string $purpose, ?string $ip, ?int $userId = null): string
+    public function issue(string $channel, string $destination, string $purpose, ?string $ip, ?int $userId = null, ?array $meta = null): string
     {
         $dh = self::destinationHash($channel, $destination);
         $hourAgo = now()->subHour();
@@ -65,6 +65,8 @@ class OtpService
             'destination' => Crypt::encryptString($destination), 'user_id' => $userId,
             'code_hash' => self::codeHash($ref, $code), 'attempts' => 0, 'sends' => 1,
             'last_sent_at' => now(), 'expires_at' => now()->addMinutes(self::TTL_MINUTES), 'ip' => $ip,
+            // Extra sign-in details (the second contact, WhatsApp consent), encrypted like the destination.
+            'meta' => $meta ? Crypt::encryptString((string) json_encode($meta)) : null,
             'created_at' => now(), 'updated_at' => now(),
         ]);
         if (! $review) {
@@ -105,7 +107,7 @@ class OtpService
     /**
      * Verifies and consumes the code. Returns the challenge (channel, destination, purpose, user_id).
      *
-     * @return array{channel: string, destination: string, purpose: string, user_id: ?int}
+     * @return array{channel: string, destination: string, purpose: string, user_id: ?int, meta: array<string, mixed>}
      *
      * @throws OtpException
      */
@@ -134,13 +136,29 @@ class OtpService
             }
             DB::table('otp_challenges')->where('id', $c->id)->update(['consumed_at' => now(), 'updated_at' => now()]);
 
-            return ['ok' => ['channel' => $c->channel, 'destination' => Crypt::decryptString($c->destination), 'purpose' => $c->purpose, 'user_id' => $c->user_id]];
+            return ['ok' => ['channel' => $c->channel, 'destination' => Crypt::decryptString($c->destination), 'purpose' => $c->purpose, 'user_id' => $c->user_id,
+                'meta' => self::decodeMeta($c->meta ?? null)]];
         });
         if (isset($out['error'])) {
             throw $out['error'];
         }
 
         return $out['ok'];
+    }
+
+    /** @return array<string, mixed> */
+    public static function decodeMeta(?string $encrypted): array
+    {
+        if (! $encrypted) {
+            return [];
+        }
+        try {
+            $m = json_decode(Crypt::decryptString($encrypted), true);
+        } catch (Throwable) {
+            return [];
+        }
+
+        return is_array($m) ? $m : [];
     }
 
     /** Masked destination for display ("Code sent to 98******03"). */
@@ -179,7 +197,7 @@ class OtpService
             $r = $this->sms->sendOtp($destination, $code, self::TTL_MINUTES, $purpose);
             if (! $r->accepted) {
                 report(new \RuntimeException('OTP SMS failed: '.$r->error));
-                throw new OtpException('We could not send the SMS right now. Please try email instead, or try again shortly.', 'delivery_failed');
+                throw new OtpException('We could not send the SMS right now. Please try again shortly'.(app(\App\Domain\Messaging\ProviderConfig::class)->mailConfigured() ? ', or sign in with email instead.' : '.'), 'delivery_failed');
             }
 
             return;

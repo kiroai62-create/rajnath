@@ -1,6 +1,9 @@
 <x-layouts.account :title="$t->title">
     @php
-        $price = \App\Support\Money::format((int) $v->price_minor);
+        $plan = app(\App\Domain\Payments\PaymentPlan::class)->forOffering((string) $v->offering?->slug);
+        $price = $plan['type'] === 'advance'
+            ? $plan['percent'].'% advance '.\App\Support\Money::format(\App\Domain\Payments\PaymentPlan::advanceOf((int) $v->price_minor, (int) $plan['percent']))
+            : \App\Support\Money::format((int) $v->price_minor);
         $step = ['palm' => 'Upload photos of both palms', 'puja' => 'Sankalp details', 'report' => 'Birth details for your report', 'question' => 'Your question', 'visit' => 'Visit details'][$kind];
         $isHome = str_contains(mb_strtolower($v->name), 'home');
     @endphp
@@ -66,6 +69,10 @@
                         <x-select name="profile_a" :label="$twoProfiles ? 'First person' : 'Birth details'" :options="$opts" :value="old('profile_a')" />
                         @if ($twoProfiles)<x-select name="profile_b" label="Second person" :options="$opts" :value="old('profile_b')" />@endif
                         <x-select name="language" label="Report language" :value="old('language', 'en')" :options="['en' => 'English', 'hi' => 'Hindi']" />
+                        @if (\App\Domain\Reports\ReportJobs::hasPeriod((string) $v->offering?->slug))
+                            <x-select name="period_days" label="Predictions for" :value="old('period_days', \App\Domain\Reports\ReportJobs::defaultPeriod((string) $v->offering?->slug))"
+                                :options="['' => 'The usual period for this report', 30 => 'Next 30 days', 90 => 'Next 3 months', 180 => 'Next 6 months', 365 => 'Next 1 year', 730 => 'Next 2 years', 1095 => 'Next 3 years', 1825 => 'Next 5 years']" />
+                        @endif
                     </div>
                     <p class="text-xs text-ink-600">Someone else? <a href="{{ route('account.birth-profiles.create', ['back' => url()->full()]) }}">Add another birth profile</a>.</p>
                 @endif

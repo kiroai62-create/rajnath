@@ -20,6 +20,10 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
+ * Services other than consultations with Acharya Ji are booked with an advance (PaymentPlan, 5 %
+ * by default); the balance is a second "service" order linked by parent_order_id and is paid when
+ * the work is done. Acharya Ji's consultations, products and wallet top-ups are paid in full.
+ *
  * Order lifecycle:
  *   pending_payment ──capture──▶ paid ──refund──▶ partially_refunded / refunded
  *          └──cancel/fail──▶ cancelled / failed
@@ -52,6 +56,7 @@ class Checkout
             $snapshot['delivery_minor'] = $fee;
             $amount += $fee;
         }
+        $snapshot['payment_plan'] = app(PaymentPlan::class)->forOffering($o);
 
         return $this->start($user, 'service', $amount, $snapshot, $useWallet, $idempotencyKey, $couponCode);
     }
@@ -117,6 +122,17 @@ class Checkout
                 $amount -= $discount;
                 $snapshot['coupon'] = ['code' => $coupon->code, 'discount_minor' => $discount, 'description' => Coupons::describe($coupon)];
             }
+            $balanceDue = 0;
+            if ($kind === 'service' && ($snapshot['payment_plan']['type'] ?? '') === 'advance') {
+                // Advance booking: this order is the advance; the rest is paid after the work.
+                $full = $amount;
+                $advance = PaymentPlan::advanceOf($full, (int) $snapshot['payment_plan']['percent']);
+                $snapshot['payment_plan'] += ['full_minor' => $full, 'advance_minor' => $advance, 'balance_minor' => $full - $advance];
+                $balanceDue = $full - $advance;
+                $amount = $advance;
+                $list = $advance;   // the invoice for this order shows the advance; the coupon is already inside the full price
+                $discount = 0;
+            }
             $walletApplied = 0;
             if ($useWallet && $kind === 'service') {
                 $this->ledger->wallet($user->id);
@@ -126,11 +142,12 @@ class Checkout
                 'ref' => (string) Str::ulid(), 'user_id' => $user->id, 'kind' => $kind, 'status' => 'pending_payment',
                 'subtotal_minor' => $amount, 'list_minor' => $list, 'discount_minor' => $discount, 'coupon_id' => $coupon?->id,
                 'wallet_applied_minor' => $walletApplied, 'payable_minor' => $amount - $walletApplied,
+                'balance_due_minor' => $balanceDue, 'parent_order_id' => $snapshot['balance_of_id'] ?? null,
                 'currency' => 'INR', 'snapshot' => json_encode($snapshot), 'idempotency_key' => $key, 'created_at' => now(), 'updated_at' => now(),
             ]);
 
             if ($coupon) {
-                DB::table('coupon_redemptions')->insert(['coupon_id' => $coupon->id, 'order_id' => $id, 'user_id' => $user->id, 'discount_minor' => $discount, 'created_at' => now()]);
+                DB::table('coupon_redemptions')->insert(['coupon_id' => $coupon->id, 'order_id' => $id, 'user_id' => $user->id, 'discount_minor' => (int) ($snapshot['coupon']['discount_minor'] ?? $discount), 'created_at' => now()]);
             }
 
             return DB::table('orders')->find($id);
@@ -148,16 +165,67 @@ class Checkout
             'amount_minor' => $order->payable_minor, 'status' => 'created', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->audit->record('order.created', null, ['order' => $order->ref, 'kind' => $kind, 'amount' => $amount], $user);
+        $this->bookedNotice($order, json_decode($order->snapshot, true) ?: []);
 
         return $this->checkoutPayload($order);
     }
 
+    /**
+     * Starts (or resumes) the balance payment of an advance order. Returns the checkout payload
+     * of the balance order.
+     *
+     * @throws ValidationException when nothing is due
+     */
+    public function startBalance(User $user, object $parent, bool $useWallet = false): array
+    {
+        abort_unless((int) $parent->user_id === (int) $user->id, 404);
+        $due = PaymentPlan::balanceDue($parent);
+        if ($due <= 0) {
+            throw ValidationException::withMessages(['order' => 'Nothing is due on this order.']);
+        }
+        if ($pending = PaymentPlan::pendingBalanceOrder($parent)) {
+            return $this->checkoutPayload($pending);
+        }
+        $snap = json_decode($parent->snapshot, true);
+        $balanceSnap = array_intersect_key($snap, array_flip(['offering', 'variant', 'currency', 'terms_version', 'booking_ref']));
+        $balanceSnap['payment_plan'] = ['type' => 'balance', 'full_minor' => $snap['payment_plan']['full_minor'] ?? null, 'balance_minor' => $due];
+        $balanceSnap['balance_of'] = $parent->ref;
+        $balanceSnap['balance_of_id'] = $parent->id;
+        $balanceSnap['price_minor'] = $due;
+        unset($balanceSnap['booking_ref']);   // the balance never re-books a slot
+        $balanceSnap['balance_booking_ref'] = $snap['booking_ref'] ?? null;
+
+        return $this->start($user, 'service', $due, $balanceSnap, $useWallet, 'balance:'.$parent->ref.':'.Str::random(10));
+    }
+
+    /** Email/app notice when a booking is created (before payment), so every booking is confirmed in writing. */
+    private function bookedNotice(object $order, array $snap): void
+    {
+        if ($order->kind !== 'service' || isset($snap['balance_of'])) {
+            return;
+        }
+        $plan = $snap['payment_plan'] ?? ['type' => 'full'];
+        $due = '₹'.number_format($order->subtotal_minor / 100, 2);
+        $body = 'Thank you for booking '.self::label($order->kind, $snap).'. '
+            .(($plan['type'] ?? '') === 'advance'
+                ? "Pay the {$plan['percent']}% advance of $due to confirm. The balance of ₹".number_format(($plan['balance_minor'] ?? 0) / 100, 2).' is paid after the work is ready.'
+                : "Pay $due to confirm your booking.")
+            .' Order '.$order->ref.'.';
+        rescue(fn () => app(Notifier::class)->send((int) $order->user_id, 'order', 'Booking received', $body, $order->ref, route('checkout.show', $order->ref)), null, true);
+    }
+
     public static function label(string $kind, array $snap): string
     {
+        $suffix = match ($snap['payment_plan']['type'] ?? null) {
+            'advance' => ' ('.$snap['payment_plan']['percent'].'% advance)',
+            'balance' => ' (balance payment)',
+            default => '',
+        };
+
         return match ($kind) {
             'recharge' => 'Wallet recharge',
             'product' => $snap['product']['name'].' × '.$snap['quantity'],
-            default => $snap['offering']['title'].' — '.$snap['variant']['name'],
+            default => $snap['offering']['title'].' — '.$snap['variant']['name'].$suffix,
         };
     }
 
@@ -255,6 +323,11 @@ class Checkout
         if ($order->kind !== 'service') {
             return;
         }
+        if (isset($snap['balance_of'])) {
+            $this->onBalancePaid($order, $snap);
+
+            return;
+        }
         $slug = $snap['offering']['slug'] ?? null;
         $family = $snap['offering']['family'] ?? null;
         if (PalmReadings::isPalmOrder($snap)) {
@@ -274,6 +347,25 @@ class Checkout
             .(($v = ServiceDetails::visit($snap)) ? "\nVisit: ".implode(', ', array_filter([$v['address'], $v['city'], $v['preferred_date'] ? 'preferred '.$v['preferred_date'] : null, $v['phone'], $v['notes']])) : ''), route('admin.dashboard'));
     }
 
+    /** The balance of an advance order was paid: nothing is due any more and the full deliverable unlocks. */
+    private function onBalancePaid(object $order, array $snap): void
+    {
+        $parent = DB::table('orders')->where('id', (int) ($snap['balance_of_id'] ?? $order->parent_order_id))->lockForUpdate()->first();
+        if (! $parent) {
+            return;
+        }
+        DB::table('orders')->where('id', $parent->id)->update(['balance_due_minor' => 0, 'balance_paid_at' => now(), 'updated_at' => now()]);
+        $this->audit->record('order.balance_paid', null, ['order' => $parent->ref, 'balance_order' => $order->ref], null, 'system');
+        $ready = DB::table('report_jobs')->where('order_id', $parent->id)->where('status', 'completed')->exists()
+            || DB::table('palm_readings')->where('order_id', $parent->id)->where('status', 'completed')->exists();
+        app(Notifier::class)->send((int) $order->user_id, 'order', 'Balance received — thank you',
+            'We received ₹'.number_format($order->subtotal_minor / 100, 2).' for '.($snap['offering']['title'] ?? 'your service').'. Nothing more is due.'
+            .($ready ? ' Your complete report is unlocked: download it from your account.' : ''), $parent->ref, route('account.receipt', $parent->ref));
+        $customer = DB::table('users')->where('id', $order->user_id)->value('name');
+        app(StaffAlerts::class)->send('bookings.view', 'Balance paid: '.($snap['offering']['title'] ?? 'service'),
+            ($customer ?: 'A customer').' paid the balance of ₹'.number_format($order->subtotal_minor / 100, 2).' (order '.$parent->ref.').', route('admin.dashboard'));
+    }
+
     /** "Payment received" with the customer's next step. Slot bookings send their own confirmation. */
     private function paidNotice(object $order, array $snap): void
     {
@@ -291,8 +383,11 @@ class Checkout
                 : ' Our team will call you within one working day to fix the date and time.'),
             default => '',
         };
+        $plan = $snap['payment_plan'] ?? [];
+        $balance = ($plan['type'] ?? '') === 'advance' && ($plan['balance_minor'] ?? 0) > 0
+            ? ' Balance of ₹'.number_format($plan['balance_minor'] / 100, 2).' is paid after the work is ready.' : '';
         app(Notifier::class)->send((int) $order->user_id, 'order', 'Payment received',
-            'We received ₹'.number_format($order->subtotal_minor / 100, 2).' for '.self::label($order->kind, $snap).'.'.$step, $order->ref, route('account.receipt', $order->ref));
+            'We received ₹'.number_format($order->subtotal_minor / 100, 2).' for '.self::label($order->kind, $snap).'.'.$step.$balance, $order->ref, route('account.receipt', $order->ref));
     }
 
     /** The customer's next step for a paid order, used by the web receipt, the app and notices. */

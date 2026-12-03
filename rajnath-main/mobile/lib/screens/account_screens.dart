@@ -292,10 +292,33 @@ class _NotificationPrefsScreenState extends State<NotificationPrefsScreen> {
     }
   }
 
+  late bool _whatsapp = widget.state.user?['whatsapp_updates'] == true;
+
+  Future<void> _setWhatsApp(bool v) async {
+    setState(() => _whatsapp = v);
+    try {
+      await widget.state.api.patch('/me', {'whatsapp_updates': v});
+      await widget.state.refreshUser();
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _whatsapp = !v);
+        showSnack(context, e.message);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(tr('Notifications'))),
-        body: SafeArea(child: ListView(children: [for (final e in labels.entries) SwitchListTile(title: Text(tr(e.value)), value: _prefs[e.key] == true, onChanged: (v) => _set(e.key, v))])),
+        body: SafeArea(child: ListView(children: [
+          for (final e in labels.entries) SwitchListTile(title: Text(tr(e.value)), value: _prefs[e.key] == true, onChanged: (v) => _set(e.key, v)),
+          const Divider(),
+          SwitchListTile(
+            title: Text(tr('Get updates on WhatsApp')),
+            subtitle: Text(tr('Booking, payment and report updates on WhatsApp to {0}', ['${widget.state.user?['phone'] ?? tr('your mobile number')}'])),
+            value: _whatsapp, onChanged: _setWhatsApp,
+          ),
+        ])),
       );
 }
 

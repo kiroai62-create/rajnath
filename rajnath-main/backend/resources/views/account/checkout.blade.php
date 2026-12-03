@@ -16,6 +16,11 @@
             <div class="flex justify-between"><dt>Total</dt><dd>{{ \App\Support\Money::format((int) $o->subtotal_minor) }}</dd></div>
             @if ($o->wallet_applied_minor)<div class="flex justify-between"><dt>From wallet</dt><dd>−{{ \App\Support\Money::format((int) $o->wallet_applied_minor) }}</dd></div>@endif
             <div class="flex justify-between border-t border-ink-200 pt-2 text-base font-semibold"><dt>To pay now</dt><dd>{{ \App\Support\Money::format((int) $o->payable_minor) }}</dd></div>
+            @if (($snap['payment_plan']['type'] ?? '') === 'advance')
+                <p class="rounded-xl bg-emerald-50 p-3 text-xs text-emerald-900 ring-1 ring-emerald-200">{{ $snap['payment_plan']['percent'] }}% advance of the full price {{ \App\Support\Money::format((int) $snap['payment_plan']['full_minor']) }}. The balance of {{ \App\Support\Money::format((int) $snap['payment_plan']['balance_minor']) }} is paid after the work is ready.</p>
+            @elseif (($snap['payment_plan']['type'] ?? '') === 'balance')
+                <p class="rounded-xl bg-ivory-100 p-3 text-xs">Balance payment for order {{ substr($snap['balance_of'] ?? '', -10) }}.</p>
+            @endif
         </dl>
         @if (! empty($snap['disclaimer']))<p class="mt-4 rounded-xl bg-ivory-100 p-3 text-xs">{{ $snap['disclaimer'] }}</p>@endif
         @error('payment')<p class="field-error mt-3" role="alert">{{ $message }}</p>@enderror

@@ -24,12 +24,13 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         'assistant' => ['enabled' => true, 'live' => app(Assistant::class)->live(), 'notice' => app(Assistant::class)->live() ? null : Assistant::SITE_NOTICE],
         'locales' => SetLocale::enabled(),
     ]))->name('api.v1.meta');
-    // Assistant: open to visitors; a valid customer token unlocks booking and ordering.
+    // Assistant: needs a customer token (OTP-verified sign-in); answers 401 sign_in_required otherwise.
     Route::post('assistant/chat', [AssistantController::class, 'chat'])->middleware('throttle:assistant');
     Route::get('store/products', [V1\CommerceController::class, 'products']);
     Route::get('store/products/{slug}', [V1\CommerceController::class, 'productShow']);
     Route::get('practitioners', [V1\CommerceController::class, 'practitioners']);
 
+    Route::get('auth/options', [V1\AuthController::class, 'options']);
     Route::prefix('auth/otp')->middleware('throttle:otp')->group(function () {
         Route::post('start', [V1\AuthController::class, 'start']);
         Route::post('resend', [V1\AuthController::class, 'resend']);
@@ -40,12 +41,12 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
     Route::get('catalogue/offerings', [V1\CatalogueController::class, 'offerings']);
     Route::get('catalogue/offerings/{slug}', [V1\CatalogueController::class, 'offering']);
     Route::get('places', [V1\CatalogueController::class, 'places'])->middleware('throttle:places');
-    Route::post('enquiries', [V1\EnquiryApiController::class, 'store'])->middleware('throttle:enquiry');
+
     // Puja on request (the website's /puja form): online puja and chadhava are requested, not bought.
     // The app's screen text in the chosen language (same translation memory as the website).
     Route::get('app-strings', V1\AppStringsController::class);
     Route::get('puja-requests/form', [V1\PujaRequestApiController::class, 'form']);
-    Route::post('puja-requests', [V1\PujaRequestApiController::class, 'store'])->middleware('throttle:enquiry');
+
     Route::get('tools', fn () => response()->json(['data' => collect(Tools::TOOLS)->map(fn ($t, $k) => ['slug' => $k, 'title' => $t[0], 'input' => $t[1], 'kind' => $t[2], 'description' => $t[3]])->values()]));
     Route::post('tools/{slug}', [V1\ToolApiController::class, 'compute'])->middleware('throttle:tools');
     Route::post('analytics/events', [V1\AppAnalyticsController::class, 'store'])->middleware('throttle:analytics');
@@ -72,6 +73,9 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
     });
 
     Route::middleware(['auth:sanctum', 'ability:customer', 'customer.api'])->group(function () {
+        // Enquiries and puja requests only from OTP-verified customers (no guest mode).
+        Route::post('enquiries', [V1\EnquiryApiController::class, 'store'])->middleware('throttle:enquiry');
+        Route::post('puja-requests', [V1\PujaRequestApiController::class, 'store'])->middleware('throttle:enquiry');
         Route::post('auth/logout', [V1\AuthController::class, 'logout']);
         Route::get('me', [V1\MeController::class, 'show']);
         Route::patch('me', [V1\MeController::class, 'update']);
@@ -98,6 +102,7 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::post('checkout/product', [V1\CommerceController::class, 'product']);
             Route::post('coupons/check', [V1\CommerceController::class, 'checkCoupon']);
             Route::post('orders/{ref}/pay', [V1\CommerceController::class, 'pay']);
+            Route::post('orders/{ref}/balance', [V1\CommerceController::class, 'balance']);
             Route::post('orders/{ref}/verify', [V1\CommerceController::class, 'verify']);
             Route::post('orders/{ref}/cancel', [V1\CommerceController::class, 'cancel']);
             Route::post('bookings/{ref}/cancel', [V1\ActivityController::class, 'cancelBooking']);
