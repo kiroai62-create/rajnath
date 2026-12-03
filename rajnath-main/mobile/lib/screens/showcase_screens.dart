@@ -50,7 +50,7 @@ class ProfileStats extends StatelessWidget {
   /// Translucent chips for use on the dark indigo hero.
   final bool onDark;
 
-  static const labels = {'years': 'Years of practice', 'clients': 'Clients guided', 'awards': 'Awards and honours', 'languages': 'Languages'};
+  static const labels = {'years': 'Years of consulting experience', 'clients': 'Clients guided', 'awards': 'Awards and honours', 'languages': 'Languages'};
 
   @override
   Widget build(BuildContext context) {

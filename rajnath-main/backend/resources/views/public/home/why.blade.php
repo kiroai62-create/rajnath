@@ -9,7 +9,7 @@
                     <p>{{ __('You can meet him in Patna, speak by audio or video from anywhere in the world, or send a question and receive a written answer. Pujas are performed with full vidhi on a shubh muhurat, with photos in your account.') }}</p>
                 </div>
                 <ul class="mt-6 grid gap-3 sm:grid-cols-2">
-                    @foreach ([__('Ph.D. in Astrology, 30+ years of practice'), __('Personal attention to every chart'), __('Simple, affordable remedies'), __('Hindi, Maithili, Sanskrit and English'), __('Private and confidential'), __('Secure payments, GST invoices')] as $pt)
+                    @foreach ([__('Ph.D. in Astrology, 30+ years of consulting experience'), __('Personal attention to every chart'), __('Simple, affordable remedies'), __('Hindi, Maithili, Sanskrit and English'), __('Private and confidential'), __('Secure payments, GST invoices')] as $pt)
                         <li class="flex items-start gap-2 text-sm"><svg aria-hidden="true" class="mt-0.5 size-5 shrink-0 text-gold-700" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M16.7 5.3a1 1 0 010 1.4l-8 8a1 1 0 01-1.4 0l-4-4a1 1 0 111.4-1.4L8 12.6l7.3-7.3a1 1 0 011.4 0z" clip-rule="evenodd"/></svg>{{ $pt }}</li>
                     @endforeach
                 </ul>

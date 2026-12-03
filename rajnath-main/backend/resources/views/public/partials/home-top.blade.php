@@ -24,7 +24,7 @@
                 <a href="{{ route('services.show', 'ask-one-question') }}" class="btn px-4 text-gold-200 underline decoration-gold-200/40 underline-offset-4 hover:text-white">{{ __('Ask a question') }}@if ($p = $fmt($price('ask-one-question'))) · {{ $p }}@endif</a>
             </div>
             <dl class="reveal mt-10 grid max-w-2xl grid-cols-2 gap-3 sm:grid-cols-4">
-                @foreach (array_filter([[__('Years of practice'), $st['years'], 'sun'], [__('Clients guided'), $st['clients'], 'sparkle'], [__('Awards'), $st['awards'], 'star'], $rv['count'] ? [__('Client rating'), number_format($rv['average'], 1).'/5', 'moon'] : null]) as [$l, $n, $ic])
+                @foreach (array_filter([[__('Years of consulting experience'), $st['years'], 'sun'], [__('Clients guided'), $st['clients'], 'sparkle'], [__('Awards'), $st['awards'], 'star'], $rv['count'] ? [__('Client rating'), number_format($rv['average'], 1).'/5', 'moon'] : null]) as [$l, $n, $ic])
                     @if ($n !== '' && $n !== '0')
                         <div class="group flex flex-col rounded-2xl border border-gold-200/20 bg-white/5 p-4 backdrop-blur transition hover:border-gold-300/60 hover:bg-white/10">
                             <x-astro-icon :name="$ic" class="size-5 text-gold-300 transition duration-700 group-hover:rotate-180" />

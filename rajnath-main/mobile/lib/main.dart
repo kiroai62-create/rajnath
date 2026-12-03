@@ -463,7 +463,7 @@ class _HomeTabState extends State<HomeTab> {
       // The name in Cinzel, as on the website (Devanagari falls back to Noto Sans Devanagari).
       GoldGradientText(name, style: heading?.copyWith(fontFamily: 'Cinzel', fontFamilyFallback: const ['NotoSansDevanagari'], fontSize: 25, fontWeight: FontWeight.w700, height: 1.2, letterSpacing: 0.2)),
       const SizedBox(height: 10),
-      Text(tr(_or(home['subtitle'], 'Ph.D. in Astrology · Director, Jyotirveda Vigyan Sansthan, Patna · 30+ years of practice')),
+      Text(tr(_or(home['subtitle'], 'Ph.D. in Astrology · Director, Jyotirveda Vigyan Sansthan, Patna · 30+ years of consulting experience')),
           style: TextStyle(color: Colors.white.withValues(alpha: 0.8), height: 1.5, fontSize: 15)),
     ]);
     final portrait = Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [

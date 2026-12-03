@@ -15,7 +15,7 @@
                 <h1 class="mt-2 text-3xl text-white sm:text-5xl"><span class="text-gold-grad">{{ $name }}</span></h1>
                 <p class="mt-3 max-w-xl text-lg text-white/80">{{ $p->text('profile.headline') }}</p>
                 <dl class="mt-8 grid max-w-xl grid-cols-2 gap-3 sm:grid-cols-4">
-                    @foreach ([[__('Years of practice'), $stats['years']], [__('Clients guided'), $stats['clients']], [__('Awards'), $stats['awards']], [__('Languages'), $stats['languages']]] as [$l, $n])
+                    @foreach ([[__('Years of consulting experience'), $stats['years']], [__('Clients guided'), $stats['clients']], [__('Awards'), $stats['awards']], [__('Languages'), $stats['languages']]] as [$l, $n])
                         @if ($n !== '' && $n !== '0')<div class="flex flex-col rounded-2xl border border-gold-200/30 bg-white/5 p-3"><dt class="order-2 text-xs text-white/70">{{ $l }}</dt><dd class="order-1 text-2xl font-semibold text-gold-200">{{ $n }}</dd></div>@endif
                     @endforeach
                 </dl>
