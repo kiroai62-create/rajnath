@@ -1,7 +1,7 @@
 <x-layouts.admin :title="'WhatsApp · '.($c->name ?: $c->phone_e164)">
     <div class="grid gap-6 xl:grid-cols-[1fr_22rem]">
-        <section class="card flex min-w-0 flex-col p-5">
-            <ol class="max-h-[65vh] space-y-3 overflow-y-auto pr-1" aria-label="Messages">
+        <section class="card flex min-w-0 flex-col p-5" x-data="waChat">
+            <ol x-ref="log" class="max-h-[65vh] space-y-3 overflow-y-auto overscroll-contain pr-1" aria-label="Messages">
                 @forelse ($messages as $m)
                     <li @class(['max-w-[85%] rounded-2xl p-3 text-sm', 'bg-ivory-100' => $m->direction === 'in', 'ml-auto bg-emerald-50 ring-1 ring-emerald-200' => $m->direction === 'out'])>
                         <p class="whitespace-pre-line break-words">{{ $m->body }}</p>
@@ -13,11 +13,15 @@
                     <li class="text-sm text-ink-600">No messages yet.</li>
                 @endforelse
             </ol>
-            <form method="POST" action="{{ route('admin.whatsapp.inbox.reply', $c->id) }}" class="mt-4 flex items-end gap-2 border-t border-ink-200/60 pt-4">
+            <div class="mt-4 flex gap-2 overflow-x-auto border-t border-ink-200/60 pt-3" aria-label="Quick replies">
+                @foreach ($quick as $q)<button type="button" class="chip shrink-0 whitespace-nowrap text-xs" data-t="{{ $q }}" @click="useQuick">{{ \Illuminate\Support\Str::limit($q, 34) }}</button>@endforeach
+            </div>
+            <form method="POST" action="{{ route('admin.whatsapp.inbox.reply', $c->id) }}" class="mt-3 flex items-end gap-2" x-ref="form">
                 @csrf
-                <div class="min-w-0 flex-1"><label for="f-text" class="field-label">Reply as the team</label><textarea id="f-text" name="text" rows="2" maxlength="3000" class="input" required></textarea>@error('text')<p class="field-error">{{ $message }}</p>@enderror</div>
+                <div class="min-w-0 flex-1"><label for="f-text" class="field-label">Reply as the team (Enter = send, Shift+Enter = new line)</label><textarea id="f-text" x-ref="text" name="text" rows="2" maxlength="3000" class="input" required @keydown="onKey" @input="typing"></textarea>@error('text')<p class="field-error">{{ $message }}</p>@enderror</div>
                 <button class="btn-primary" @disabled(! $available)>Send</button>
             </form>
+            @unless ($c->bot_paused)<p class="mt-2 text-xs text-ink-600">Tip: press “Pause AI” if you want to handle this chat yourself; otherwise the AI keeps replying too.</p>@endunless
         </section>
         <aside class="space-y-4">
             <section class="card p-5 text-sm">
@@ -27,8 +31,21 @@
                 <div class="mt-3 flex flex-wrap gap-2">
                     <form method="POST" action="{{ route('admin.whatsapp.inbox.toggle', $c->id) }}">@csrf<input type="hidden" name="what" value="bot"><button class="btn-outline">{{ $c->bot_paused ? 'Resume AI replies' : 'Pause AI (team replies)' }}</button></form>
                     @if ($c->needs_person)<form method="POST" action="{{ route('admin.whatsapp.inbox.toggle', $c->id) }}">@csrf<input type="hidden" name="what" value="handled"><button class="btn-outline">Mark handled</button></form>@endif
+                    <form method="POST" action="{{ route('admin.whatsapp.inbox.toggle', $c->id) }}">@csrf<input type="hidden" name="what" value="resolve"><button class="btn-outline">{{ $c->status === 'resolved' ? 'Reopen' : 'Mark done' }}</button></form>
                 </div>
+                <dl class="mt-4 space-y-1 text-xs">
+                    <div class="flex justify-between"><dt class="text-ink-600">Messages</dt><dd>{{ (int) $stats->n }} ({{ (int) $stats->inbound }} from customer)</dd></div>
+                    <div class="flex justify-between"><dt class="text-ink-600">AI replies / team replies</dt><dd>{{ (int) $stats->ai }} / {{ (int) $stats->staff }}</dd></div>
+                    <div class="flex justify-between"><dt class="text-ink-600">First contact</dt><dd>{{ $stats->first ? \Illuminate\Support\Carbon::parse($stats->first)->tz('Asia/Kolkata')->format('d M Y') : '–' }}</dd></div>
+                </dl>
             </section>
+            <form method="POST" action="{{ route('admin.whatsapp.inbox.toggle', $c->id) }}" class="card space-y-3 p-5 text-sm">
+                @csrf <input type="hidden" name="what" value="notes">
+                <h2 class="text-base">Customer notes</h2>
+                <x-field name="name" label="Name" :value="$c->name" />
+                <div><label for="f-notes" class="field-label">Team notes (the AI reads these too)</label><textarea id="f-notes" name="notes" rows="4" maxlength="5000" class="input">{{ $c->notes }}</textarea></div>
+                <button class="btn-outline">Save notes</button>
+            </form>
             <section class="card p-5 text-sm">
                 <h2 class="text-base">Details collected on WhatsApp</h2>
                 @if ($pending)

@@ -174,6 +174,26 @@ Alpine.data('waQr', () => ({
     },
 }));
 
+// Admin › WhatsApp inbox conversation: starts at the newest message, quick replies, Enter to send,
+// and refreshes every 25 s unless the team member is typing or reading older messages.
+Alpine.data('waChat', () => ({
+    editing: false, timer: null,
+    init() {
+        const log = this.$refs.log; if (log) log.scrollTop = log.scrollHeight;
+        this.timer = setInterval(() => {
+            const l = this.$refs.log;
+            const reading = l && l.scrollHeight - l.clientHeight - l.scrollTop > 60;
+            if (!this.editing && !reading && !String(window.getSelection())) window.location.reload();
+        }, 25000);
+    },
+    destroy() { clearInterval(this.timer); },
+    typing() { this.editing = this.$refs.text.value.trim() !== ''; },
+    useQuick(e) { this.$refs.text.value = e.currentTarget.dataset.t; this.editing = true; this.$refs.text.focus(); },
+    onKey(e) {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (this.$refs.text.value.trim()) this.$refs.form.submit(); }
+    },
+}));
+
 // Disables the "resend code" button until the cooldown ends.
 Alpine.data('countdown', () => ({
     left: 0,

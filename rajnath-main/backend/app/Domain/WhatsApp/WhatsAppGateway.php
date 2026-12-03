@@ -23,7 +23,7 @@ class WhatsAppGateway
      * @param  string  $author  bot | staff:<id> | system
      * @param  bool  $businessInitiated  true for notices we start (outside the customer's 24-hour window on the Cloud API a template is used)
      */
-    public function send(string $e164, string $text, string $author = 'system', bool $businessInitiated = false, string $purpose = 'whatsapp'): bool
+    public function send(string $e164, string $text, string $author = 'system', bool $businessInitiated = false, string $purpose = 'whatsapp', int $delayMs = 0): bool
     {
         $mode = $this->cfg->mode();
         if ($mode === 'off' || ! $this->cfg->available() || ! WhatsAppConfig::e164($e164)) {
@@ -34,6 +34,9 @@ class WhatsAppGateway
         $started = hrtime(true);
         try {
             if ($mode === 'cloud') {
+                if ($delayMs > 0) {
+                    usleep(min($delayMs, 10000) * 1000);   // the Cloud API has no typing indicator; just wait
+                }
                 $api = app(CloudApi::class);
                 $inWindow = $contact->last_inbound_at && now()->diffInHours($contact->last_inbound_at, true) < 23;
                 $template = (string) $this->cfg->get('whatsapp.cloud.template');
@@ -41,7 +44,7 @@ class WhatsAppGateway
                     ? $api->sendTemplate($e164, $template, (string) $this->cfg->get('whatsapp.cloud.template_language', 'en'), $text)
                     : $api->sendText($e164, $text);
             } else {
-                $id = app(WebSidecar::class)->sendText($e164, $text);
+                $id = app(WebSidecar::class)->sendText($e164, $text, $delayMs);
             }
             $this->inbox->recordOutbound($mode, $contact, $id ?: null, $text, $author);
             $this->log->record('whatsapp', $mode, $purpose, $e164, true, $id ?: null, null, $started);

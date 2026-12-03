@@ -21,6 +21,17 @@ use Illuminate\View\View;
  */
 class WhatsAppController extends Controller
 {
+    /** Ready-made replies for the team (one click fills the reply box). */
+    public const QUICK_REPLIES = [
+        'Namaste 🙏 Astro Rajnath Jha me aapka swagat hai. Hum aapki kya madad kar sakte hain?',
+        'नमस्ते 🙏 आचार्य राजनाथ झा कार्यालय में आपका स्वागत है। हम आपकी क्या सहायता कर सकते हैं?',
+        'Hello 🙏 Welcome to Acharya Dr. Rajnath Jha. How can we help you today?',
+        'Kripya apni janm tithi, janm samay aur janm sthan bhej dijiye.',
+        'Aap kab consultation chahenge? Hum time confirm kar denge.',
+        'Booking ke liye yahan click karein: https://astrorajnathjha.com/services',
+        'Dhanyavaad! Hamari team jaldi aapse sampark karegi.',
+    ];
+
     public function __construct(private WhatsAppConfig $cfg, private SettingsRepository $settings, private AuditLogger $audit) {}
 
     public function edit(): View
@@ -35,6 +46,7 @@ class WhatsAppController extends Controller
                 'verify_token' => $this->cfg->verifyToken(), 'webhook' => route('webhooks.whatsapp.cloud')],
             'sidecarReady' => $this->cfg->sidecarConfigured(),
             'flags' => ['bot' => $this->cfg->botEnabled(), 'followups' => $this->cfg->followUpsEnabled(), 'notify' => $this->cfg->notificationsEnabled()],
+            'delay' => ['min' => (int) $this->cfg->get('whatsapp.delay_min', 5), 'max' => (int) $this->cfg->get('whatsapp.delay_max', 8)],
             'available' => $this->cfg->available(),
             'recent' => DB::table('provider_deliveries')->where('channel', 'whatsapp')->orderByDesc('id')->limit(15)->get(),
         ]);
@@ -49,6 +61,7 @@ class WhatsAppController extends Controller
             'token' => ['nullable', 'string', 'max:600'], 'app_secret' => ['nullable', 'string', 'max:200'],
             'template' => ['nullable', 'regex:/^[a-z0-9_]{1,512}$/'], 'template_language' => ['nullable', 'regex:/^[a-z]{2}(_[A-Z]{2})?$/'],
             'bot' => ['nullable', 'boolean'], 'followups' => ['nullable', 'boolean'], 'notify' => ['nullable', 'boolean'],
+            'delay_min' => ['nullable', 'integer', 'between:0,30'], 'delay_max' => ['nullable', 'integer', 'between:0,30', 'gte:delay_min'],
         ], ['phone_number_id.regex' => 'The phone number ID is the long number shown in Meta › WhatsApp › API setup.', 'template.regex' => 'Template names use lowercase letters, digits and _.']);
         if ($d['mode'] === 'cloud' && ! ($d['phone_number_id'] ?? $this->cfg->get('whatsapp.cloud.phone_number_id'))) {
             return back()->withErrors(['phone_number_id' => 'Enter the phone number ID to use the Cloud API.'])->withInput();
@@ -66,6 +79,11 @@ class WhatsAppController extends Controller
         }
         foreach (['bot' => 'whatsapp.bot.enabled', 'followups' => 'whatsapp.followups', 'notify' => 'whatsapp.notify'] as $f => $key) {
             $this->settings->set($key, (bool) ($d[$f] ?? false), group: 'whatsapp');
+        }
+        foreach (['delay_min', 'delay_max'] as $k) {
+            if (isset($d[$k])) {
+                $this->settings->set("whatsapp.$k", (int) $d[$k], group: 'whatsapp');
+            }
         }
         \Illuminate\Support\Facades\Cache::forget('wa.web.open');
         $this->audit->record('providers.whatsapp_saved', null, ['mode' => $d['mode']]);
@@ -122,6 +140,10 @@ class WhatsAppController extends Controller
                 ->when($q !== '', fn ($x) => $x->where(fn ($w) => $w->where('c.phone_e164', 'like', '%'.preg_replace('/\D/', '', $q).'%')->orWhere('c.name', 'like', '%'.addcslashes($q, '%_').'%')))
                 ->when($request->query('filter') === 'person', fn ($x) => $x->where('c.needs_person', true))
                 ->when($request->query('filter') === 'pending', fn ($x) => $x->whereNotNull('c.pending'))
+                ->when($request->query('filter') === 'unread', fn ($x) => $x->where('c.unread', '>', 0))
+                ->when($request->query('filter') === 'open', fn ($x) => $x->where('c.status', 'open'))
+                ->when($request->query('filter') === 'resolved', fn ($x) => $x->where('c.status', 'resolved'))
+                ->when($request->query('filter') === 'aioff', fn ($x) => $x->where('c.bot_paused', true))
                 ->select('c.*', 'u.name as customer')
                 ->selectSub(DB::table('whatsapp_messages')->whereColumn('contact_id', 'c.id')->orderByDesc('id')->limit(1)->select('body'), 'last_body')
                 ->orderByDesc('c.needs_person')->orderByRaw('GREATEST(COALESCE(c.last_inbound_at, c.created_at), COALESCE(c.last_outbound_at, c.created_at)) DESC')
@@ -138,6 +160,8 @@ class WhatsAppController extends Controller
         $this->audit->record('whatsapp.conversation_viewed', null, ['contact' => $id]);
 
         return view('admin.whatsapp.show', [
+            'quick' => self::QUICK_REPLIES,
+            'stats' => DB::table('whatsapp_messages')->where('contact_id', $id)->selectRaw("count(*) n, sum(direction = 'in') inbound, sum(author = 'bot') ai, sum(author like 'staff:%') staff, min(created_at) first")->first(),
             'c' => $c, 'user' => $c->user_id ? DB::table('users')->find($c->user_id) : null,
             'messages' => DB::table('whatsapp_messages')->where('contact_id', $id)->orderByDesc('id')->limit(200)->get()->reverse(),
             'pending' => $c->pending ? json_decode($c->pending, true) : null, 'collected' => $c->collected ? json_decode($c->collected, true) : [],
@@ -161,13 +185,15 @@ class WhatsAppController extends Controller
     public function toggle(Request $request, int $id): RedirectResponse
     {
         $this->authorize('whatsapp.inbox');
-        $d = $request->validate(['what' => ['required', 'in:bot,handled,clear_pending']]);
+        $d = $request->validate(['what' => ['required', 'in:bot,handled,clear_pending,resolve,notes'], 'name' => ['nullable', 'string', 'max:120'], 'notes' => ['nullable', 'string', 'max:5000']]);
         $c = DB::table('whatsapp_contacts')->find($id);
         abort_unless($c, 404);
         $upd = match ($d['what']) {
             'bot' => ['bot_paused' => ! $c->bot_paused],
             'handled' => ['needs_person' => false],
             'clear_pending' => ['pending' => null],
+            'resolve' => ['status' => $c->status === 'resolved' ? 'open' : 'resolved', 'needs_person' => false, 'unread' => 0],
+            'notes' => ['name' => isset($d['name']) ? mb_substr(trim(strip_tags($d['name'])), 0, 120) : $c->name, 'notes' => $d['notes'] ?? null],
         };
         DB::table('whatsapp_contacts')->where('id', $id)->update($upd + ['updated_at' => now()]);
         $this->audit->record('whatsapp.contact_updated', null, ['contact' => $id, 'what' => $d['what']]);

@@ -50,6 +50,9 @@ class WhatsAppBot
         if (! $this->cfg->botEnabled() || $contact->bot_paused) {
             return;
         }
+        if (($contact->status ?? 'open') === 'resolved') {
+            DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['status' => 'open']);   // a new message reopens the chat
+        }
         $repliesToday = DB::table('whatsapp_messages')->where('contact_id', $contact->id)->where('direction', 'out')->where('author', 'bot')->where('created_at', '>=', now()->startOfDay())->count();
         if ($repliesToday >= self::DAILY_REPLIES) {
             DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['needs_person' => true]);
@@ -63,7 +66,7 @@ class WhatsAppBot
         }
         $reply = $this->reply($contact, $msg);
         if ($reply !== '') {
-            $this->gateway->send($contact->phone_e164, $reply, 'bot', false, 'bot_reply');
+            $this->gateway->send($contact->phone_e164, $reply, 'bot', false, 'bot_reply', $this->cfg->replyDelayMs());
         }
     }
 
@@ -117,6 +120,9 @@ class WhatsAppBot
             ."\nWhatsApp rules: reply in the customer's language (Hindi, Hinglish or English); at most 120 words; plain text, *bold* only for one or two key words; no markdown links or tables — write full web addresses like $site/services/<slug>. "
             ."Booking, payment and reports happen on the website or app: give the exact page ($site/services/<slug>, $site/account/sign-in). Services other than Acharya Ji's own consultation are booked with a small advance (usually 5%) and the balance is paid after the work; Acharya Ji's consultation is paid in full. "
             .'Never ask for card, UPI PIN, OTP or passwords; never promise outcomes. If the customer is upset, asks for a person, or you cannot help, add [HANDOFF] at the very end.';
+        if (! empty($contact->notes)) {
+            $p .= "\n\nNotes from our team about this customer (use them, never quote them): ".mb_substr((string) $contact->notes, 0, 2000);
+        }
         if ($pending) {
             $missing = array_values(array_diff($pending['fields'] ?? [], array_keys($collected)));
             $p .= "\n\nOPEN TASK: our team needs details for ".($pending['label'] ?? 'the customer\'s request').'. Still missing: '

@@ -2,7 +2,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
         <form method="GET" class="flex flex-wrap items-end gap-2">
             <x-field name="q" label="Search name or number" :value="$q" />
-            <x-select name="filter" label="Show" :value="$filter" :options="['all' => 'All chats', 'person' => 'Needs a person', 'pending' => 'Waiting for details']" />
+            <x-select name="filter" label="Show" :value="$filter" :options="['all' => 'All chats', 'unread' => 'Unread', 'person' => 'Needs a person', 'pending' => 'Waiting for details', 'open' => 'Open', 'resolved' => 'Done', 'aioff' => 'AI paused']" />
             <button class="btn-outline">Filter</button>
         </form>
         <p class="text-sm">@if ($available)<span class="badge-success">WhatsApp connected</span>@else<span class="badge-danger">WhatsApp not connected</span> @can('providers.manage')<a href="{{ route('admin.whatsapp.edit') }}">Set up</a>@endcan @endif</p>
@@ -15,7 +15,8 @@
                 <span class="flex items-center gap-2 text-xs">
                     @if ($c->needs_person)<span class="badge-danger">needs a person</span>@endif
                     @if ($c->pending)<span class="badge-gold">collecting details</span>@endif
-                    @if ($c->bot_paused)<span class="badge-ink">bot paused</span>@endif
+                    @if ($c->bot_paused)<span class="badge-ink">AI paused</span>@endif
+                    @if ($c->status === 'resolved')<span class="badge-success">done</span>@endif
                     @if ($c->unread)<span class="badge-success">{{ $c->unread }} new</span>@endif
                     <span class="text-ink-600">{{ \Illuminate\Support\Carbon::parse($c->last_inbound_at ?? $c->updated_at)->diffForHumans() }}</span>
                 </span></a></li>

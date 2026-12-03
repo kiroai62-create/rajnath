@@ -5,7 +5,8 @@
 // WhatsApp messages are forwarded to Laravel's /webhooks/whatsapp/web with the same secret.
 //
 //   GET  /status   → { state: open|qr|connecting|closed, qr: data-URL|null, me }
-//   POST /send     { to: "9198…", text } → { id }
+//   POST /send     { to: "9198…", text, delay_ms?, typing? } → { id }
+//                  delay_ms: wait (with "typing…" shown) before sending, like a person (bot replies use 5–8 s)
 //   POST /logout   unlink the number (a new QR code appears)
 //   POST /restart  reconnect
 //
@@ -22,6 +23,8 @@ const WEBHOOK_URL = process.env.WEBHOOK_URL || '';
 const PORT = Number(process.env.PORT || 3000);
 const AUTH_DIR = process.env.AUTH_DIR || '/data/auth';
 const SEND_GAP_MS = 1500; // at most one outgoing message every 1.5 s, like a person typing
+const MAX_DELAY_MS = 30000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
 
 if (SECRET.length < 32 || !WEBHOOK_URL) {
@@ -59,13 +62,15 @@ async function notifyLaravel(payload) {
 /** Text of a message (plain, extended, captions, button replies). */
 function textOf(m) {
   const msg = m.message || {};
-  const inner = msg.ephemeralMessage?.message || msg.viewOnceMessage?.message || msg;
+  const inner = msg.ephemeralMessage?.message || msg.viewOnceMessage?.message || msg.viewOnceMessageV2?.message || msg;
   return inner.conversation
     || inner.extendedTextMessage?.text
     || inner.imageMessage?.caption && `[image: ${inner.imageMessage.caption}]`
     || inner.videoMessage?.caption && `[video: ${inner.videoMessage.caption}]`
     || inner.buttonsResponseMessage?.selectedDisplayText
     || inner.listResponseMessage?.title
+    || inner.templateButtonReplyMessage?.selectedDisplayText
+    || inner.documentMessage?.caption && `[document: ${inner.documentMessage.caption}]`
     || (inner.imageMessage && '[image]') || (inner.audioMessage && '[voice note]') || (inner.documentMessage && '[document]')
     || (inner.locationMessage && `[location ${inner.locationMessage.degreesLatitude},${inner.locationMessage.degreesLongitude}]`)
     || '';
@@ -89,9 +94,9 @@ async function start() {
   let version;
   try { ({ version } = await fetchLatestBaileysVersion()); } catch { version = undefined; }
   sock = makeWASocket({
-    auth, version, logger, browser: Browsers.ubuntu('Astro Rajnath Jha'),
+    auth, version, logger, browser: Browsers.ubuntu('Chrome'),
     printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false,
-    generateHighQualityLinkPreview: false,
+    generateHighQualityLinkPreview: false, connectTimeoutMs: 60000, keepAliveIntervalMs: 20000,
   });
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', async (u) => {
@@ -107,37 +112,54 @@ async function start() {
       const code = u.lastDisconnect?.error?.output?.statusCode;
       state = 'closed'; qrDataUrl = null;
       notifyLaravel({ event: 'status', state });
-      if (code === DisconnectReason.loggedOut) {
-        await fs.rm(AUTH_DIR, { recursive: true, force: true });
+      const loggedOut = code === DisconnectReason.loggedOut || code === 401 || code === 403;
+      if (loggedOut) {
+        await fs.rm(AUTH_DIR, { recursive: true, force: true });   // a new QR code appears
       }
-      reconnectTimer = setTimeout(() => start().catch((e) => logger.error(e)), code === DisconnectReason.loggedOut ? 1000 : 5000);
+      reconnectTimer = setTimeout(() => start().catch((e) => logger.error(e)), loggedOut || code === DisconnectReason.restartRequired ? 1000 : 5000);
     }
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
     if (type !== 'notify') return;
     for (const m of messages) {
-      if (!m.message || m.key.fromMe) continue;
+      const jid = m.key.remoteJid || '';
+      // Only one-to-one chats: groups, channels, broadcasts and status updates are ignored.
+      if (!m.message || m.key.fromMe || jid.endsWith('@g.us') || jid.endsWith('@newsletter') || jid.endsWith('@broadcast')) continue;
       const from = senderPhone(m.key);
       const text = textOf(m).slice(0, 6000);
       if (!from || !text) continue;
+      sock.readMessages([m.key]).catch(() => {});   // blue ticks, like a person reading
       notifyLaravel({ event: 'message', from, name: (m.pushName || '').slice(0, 120), id: m.key.id, text });
     }
   });
 }
 
-function send(to, text) {
-  const run = sendChain.then(async () => {
+// Messages to the same chat go out in order; different chats do not wait for each other's typing delay.
+const chats = new Map();
+let lastSendAt = 0;
+
+function send(to, text, delayMs = 0, typing = true) {
+  const digits = String(to).replace(/\D/g, '');
+  const prev = chats.get(digits) || Promise.resolve();
+  const run = prev.then(async () => {
     if (state !== 'open' || !sock) throw new Error('WhatsApp is not connected');
-    const digits = String(to).replace(/\D/g, '');
     if (!/^[1-9]\d{7,14}$/.test(digits)) throw new Error('Invalid number');
     const jid = `${digits}@s.whatsapp.net`;
     const [found] = await sock.onWhatsApp(jid);
     if (!found?.exists) throw new Error('This number is not on WhatsApp');
-    const r = await sock.sendMessage(found.jid || jid, { text: String(text).slice(0, 4000) });
-    await new Promise((res) => setTimeout(res, SEND_GAP_MS));
+    const target = found.jid || jid;
+    const wait = Math.max(0, Math.min(MAX_DELAY_MS, Number(delayMs) || 0));
+    if (typing) await sock.sendPresenceUpdate('composing', target).catch(() => {});
+    await sleep(wait || (typing ? 600 : 0));
+    if (typing) await sock.sendPresenceUpdate('paused', target).catch(() => {});
+    const gap = lastSendAt + SEND_GAP_MS - Date.now();
+    if (gap > 0) await sleep(gap);
+    const r = await sock.sendMessage(target, { text: String(text).slice(0, 4000) });
+    lastSendAt = Date.now();
     return r?.key?.id || '';
   });
-  sendChain = run.catch(() => {});
+  const tail = run.catch(() => {}).finally(() => { if (chats.get(digits) === tail) chats.delete(digits); });
+  chats.set(digits, tail);
   return run;
 }
 
@@ -162,7 +184,7 @@ http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/send') {
       const b = await readBody(req);
       if (!b.to || !b.text) return json(res, 422, { error: 'to and text are required' });
-      return json(res, 200, { id: await send(b.to, b.text) });
+      return json(res, 200, { id: await send(b.to, b.text, b.delay_ms, b.typing !== false) });
     }
     if (req.method === 'POST' && req.url === '/logout') {
       try { await sock?.logout(); } catch { /* already gone */ }
@@ -182,3 +204,5 @@ http.createServer(async (req, res) => {
 }).listen(PORT, '0.0.0.0', () => logger.warn(`WhatsApp sidecar listening on ${PORT}`));
 
 start().catch((e) => { logger.error(e); state = 'closed'; });
+process.on('unhandledRejection', (e) => logger.error({ err: e?.message || String(e) }, 'unhandledRejection'));
+process.on('uncaughtException', (e) => logger.error({ err: e?.message || String(e) }, 'uncaughtException'));

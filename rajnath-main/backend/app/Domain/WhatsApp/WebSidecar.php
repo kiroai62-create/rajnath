@@ -43,9 +43,10 @@ class WebSidecar
     }
 
     /** @return string provider message id */
-    public function sendText(string $e164, string $text): string
+    /** @param int $delayMs wait with "typing…" shown before sending (bot replies feel human) */
+    public function sendText(string $e164, string $text, int $delayMs = 0): string
     {
-        $res = $this->http(20)->post('/send', ['to' => ltrim($e164, '+'), 'text' => mb_substr($text, 0, 4000)]);
+        $res = $this->http(20 + intdiv(max(0, $delayMs), 1000))->post('/send', ['to' => ltrim($e164, '+'), 'text' => mb_substr($text, 0, 4000), 'delay_ms' => max(0, min(30000, $delayMs))]);
         if (! $res->successful()) {
             Cache::forget('wa.web.open');
             throw new RuntimeException('WhatsApp Web: '.mb_substr((string) ($res->json('error') ?? 'HTTP '.$res->status()), 0, 200));

@@ -58,6 +58,15 @@ class WhatsAppConfig
         return (bool) $this->settings->get('whatsapp.bot.enabled', true);
     }
 
+    /** Random wait (ms) with "typing…" before a bot reply, between the admin's min and max seconds (default 5–8 s). */
+    public function replyDelayMs(): int
+    {
+        $min = max(0, min(30, (int) $this->settings->get('whatsapp.delay_min', 5)));
+        $max = max($min, min(30, (int) $this->settings->get('whatsapp.delay_max', 8)));
+
+        return random_int($min * 1000, $max * 1000);
+    }
+
     public function followUpsEnabled(): bool
     {
         return (bool) $this->settings->get('whatsapp.followups', true);

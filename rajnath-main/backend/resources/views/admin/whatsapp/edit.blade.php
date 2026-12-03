@@ -68,6 +68,10 @@
                 <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="{{ $k }}" value="1" class="size-4 accent-ink-900" @checked($flags[$k])> {{ $label }}</label>
             @endforeach
         </fieldset>
+        <div class="grid max-w-md gap-4 sm:grid-cols-2">
+            <x-field name="delay_min" label="AI reply wait, from (seconds)" type="number" min="0" max="30" :value="$delay['min']" />
+            <x-field name="delay_max" label="to (seconds)" type="number" min="0" max="30" :value="$delay['max']" hint="“typing…” is shown meanwhile, so replies feel human" />
+        </div>
         <button class="btn-primary">Save WhatsApp settings</button>
     </form>
 

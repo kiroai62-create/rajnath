@@ -21,6 +21,8 @@ return new class extends Migration
             $table->foreignId('user_id')->nullable()->constrained()->nullOnDelete();
             $table->boolean('bot_paused')->default(false);
             $table->boolean('needs_person')->default(false);
+            $table->string('status', 10)->default('open');   // open | resolved
+            $table->text('notes')->nullable();                 // staff notes; the bot reads them too
             $table->unsignedInteger('unread')->default(0);
             $table->json('pending')->nullable();     // what the bot still has to ask: {type, ref, fields[]}
             $table->json('collected')->nullable();   // answers gathered by the bot
