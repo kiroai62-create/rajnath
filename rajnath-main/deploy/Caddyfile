@@ -10,10 +10,12 @@
 		file_server
 	}
 	# private folders are never served as files
-	@private path /uploads/*.php /storage/* /.env* /.git*
+	@private path /uploads/*.php /storage/* /.env* /.git* /.svn* /.htaccess /.htpasswd /wp-* /xmlrpc.php /phpmyadmin* /vendor/* /cgi-bin/* /*.sql /*.bak
 	respond @private 404
 	header {
 		-Server
+		-X-Powered-By
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
 	php_fastcgi app:9000 {
 		root /var/www/backend/public

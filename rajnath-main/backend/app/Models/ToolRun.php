@@ -14,7 +14,7 @@ class ToolRun extends Model
     /** @use HasFactory<ToolRunFactory> */
     use HasFactory;
 
-    protected $fillable = ['tool', 'channel', 'user_id', 'visitor', 'inputs', 'summary', 'country', 'device', 'locale'];
+    protected $fillable = ['tool', 'channel', 'user_id', 'visitor', 'inputs', 'summary', 'country', 'device', 'locale', 'verified_at'];
 
     protected static function booted(): void
     {
@@ -23,7 +23,7 @@ class ToolRun extends Model
 
     protected function casts(): array
     {
-        return ['inputs' => 'encrypted:array', 'last_pdf_at' => 'datetime', 'pdf_downloads' => 'integer'];
+        return ['inputs' => 'encrypted:array', 'last_pdf_at' => 'datetime', 'verified_at' => 'datetime', 'pdf_downloads' => 'integer'];
     }
 
     public function getRouteKeyName(): string

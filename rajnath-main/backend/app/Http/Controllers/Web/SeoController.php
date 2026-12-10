@@ -103,11 +103,13 @@ class SeoController extends Controller
             ."Disallow: /admin\nDisallow: /staff\nDisallow: /account\nDisallow: /checkout\nDisallow: /call\nDisallow: /files\nDisallow: /palm-photos\nDisallow: /puja-photos\n"
             ."Disallow: /places/search\nDisallow: /enquiries\nDisallow: /assistant/chat\nDisallow: /design-system\nDisallow: /api/\nDisallow: /webhooks/\n"
             ."Disallow: /*?*q=\n\n"
-            // AI crawlers are welcome to read public pages (answer engines cite them)
-            ."User-agent: GPTBot\nAllow: /\nDisallow: /account\nDisallow: /admin\n\n"
-            ."User-agent: Google-Extended\nAllow: /\n\n"
-            ."User-agent: PerplexityBot\nAllow: /\n\n"
-            ."User-agent: ClaudeBot\nAllow: /\n\n"
+            // Search and AI answer engines (SEO, AEO, GEO) are welcome to read public pages.
+            .collect(['Googlebot', 'Google-Extended', 'Bingbot', 'Applebot', 'Applebot-Extended', 'DuckDuckBot', 'GPTBot', 'OAI-SearchBot', 'ChatGPT-User',
+                'ClaudeBot', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot', 'Perplexity-User', 'Amazonbot', 'meta-externalagent', 'CCBot', 'cohere-ai', 'MistralAI-User'])
+                ->map(fn ($b) => "User-agent: $b\nAllow: /\nDisallow: /admin\nDisallow: /staff\nDisallow: /account\nDisallow: /checkout\nDisallow: /api/\n")->implode("\n")."\n"
+            // SEO scrapers and aggressive crawlers are not welcome (they are also blocked on the server).
+            .collect(['AhrefsBot', 'SemrushBot', 'MJ12bot', 'DotBot', 'PetalBot', 'Bytespider', 'BLEXBot', 'DataForSeoBot', 'SerpstatBot', 'barkrowler', 'MegaIndex.ru'])
+                ->map(fn ($b) => "User-agent: $b\nDisallow: /\n")->implode("\n")."\n"
             .'Sitemap: '.url('/sitemap.xml')."\n";
 
         return response($txt, 200, ['Content-Type' => 'text/plain; charset=UTF-8', 'Cache-Control' => 'public, max-age=3600']);

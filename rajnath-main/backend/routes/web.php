@@ -386,6 +386,8 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
         Route::put('assistant', [Admin\IntegrationsController::class, 'saveAssistant'])->name('assistant.save');
         Route::post('assistant/test', [Admin\IntegrationsController::class, 'testAssistant'])->middleware('throttle:provider-test')->name('assistant.test');
         Route::post('assistant/cooldowns', [Admin\IntegrationsController::class, 'resetAiCooldowns'])->name('assistant.cooldowns');
+        Route::post('assistant/custom', [Admin\IntegrationsController::class, 'addCustomProvider'])->name('assistant.custom.add');
+        Route::delete('assistant/custom/{id}', [Admin\IntegrationsController::class, 'deleteCustomProvider'])->name('assistant.custom.delete');
         Route::put('whatsapp', [Admin\WhatsAppController::class, 'update'])->name('whatsapp.save');
         Route::post('whatsapp/web', [Admin\WhatsAppController::class, 'webAction'])->middleware('throttle:provider-test')->name('whatsapp.web.action');
         Route::post('whatsapp/test', [Admin\WhatsAppController::class, 'test'])->middleware('throttle:provider-test')->name('whatsapp.test');

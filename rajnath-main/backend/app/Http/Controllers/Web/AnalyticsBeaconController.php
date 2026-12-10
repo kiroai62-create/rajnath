@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Web;
 
+use App\Domain\Analytics\ToolHistory;
 use App\Domain\Analytics\Tracker;
 use App\Http\Controllers\Controller;
 use App\Support\Settings\SettingsRepository;
@@ -39,6 +40,8 @@ class AnalyticsBeaconController extends Controller
             if (is_array($view) && ($view['visitor'] ?? null) === $request->cookie(Tracker::VISITOR_COOKIE)) {
                 $tracker->record('pageview', $view);
                 Tracker::countFiltered('confirmed');
+                Tracker::markHuman((string) $view['visitor']);
+                app(ToolHistory::class)->verifyVisitor((string) $view['visitor']);
                 if (! Cache::has('an:confirmed_since')) {
                     $settings = app(SettingsRepository::class);
                     if (! $settings->get('analytics.confirmed_since')) {
@@ -49,6 +52,10 @@ class AnalyticsBeaconController extends Controller
                 }
             }
 
+            return response()->noContent();
+        }
+        // Clicks and time on screen count only for a browser whose page view was confirmed (never for scripts).
+        if (! Tracker::isHuman((string) $request->cookie(Tracker::VISITOR_COOKIE))) {
             return response()->noContent();
         }
         $path = Tracker::cleanPath((string) parse_url($data['path'], PHP_URL_PATH));

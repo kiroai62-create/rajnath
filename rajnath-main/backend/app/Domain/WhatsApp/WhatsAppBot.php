@@ -100,7 +100,7 @@ class WhatsAppBot
             [['role' => 'user', 'content' => mb_substr($msg->body, 0, 2000)]],
         );
         try {
-            [, , $text] = $this->ai->complete($messages, 900);
+            [, , $text] = $this->ai->withPurpose('whatsapp')->complete($messages, 900);
         } catch (Throwable $e) {
             report($e);
             $this->flag($contact, 'AI did not answer: '.mb_substr($e->getMessage(), 0, 120));

@@ -93,7 +93,7 @@ class Assistant
         $tools = new AssistantTools($u, $channel);
         $webSearch = (bool) $this->settings->get('ai.web_search', true);
         try {
-            [$provider, $model, $text, $in, $out, $ms] = $this->ai->completeWithTools($messages, AssistantTools::definitions($u !== null, $webSearch), fn ($name, $args) => $tools->run($name, $args));
+            [$provider, $model, $text, $in, $out, $ms] = $this->ai->withPurpose($channel === 'app' ? 'chat_app' : 'chat')->completeWithTools($messages, AssistantTools::definitions($u !== null, $webSearch), fn ($name, $args) => $tools->run($name, $args));
         } catch (RuntimeException $e) {
             report($e);
             AiHealth::failing($e->getMessage());

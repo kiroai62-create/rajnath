@@ -30,7 +30,7 @@ class Tracker
      * Crawlers, link previews, monitors, AI scrapers, SEO tools and automation (the same kind of list Google
      * Analytics uses). Anything that does not run the page's script is not counted anyway (TrackVisit).
      */
-    private const BOTS = '/bot\\b|bot[\\/;)_-]|crawl|spider|slurp|scrap|archiver|bingpreview|facebookexternalhit|facebookcatalog|meta-external|whatsapp|skypeuripreview|'
+    private const BOTS = '/(?<!cu)bot\\b|(?<!cu)bot[\\/;)_-]|crawl|spider|slurp|scrap|archiver|bingpreview|facebookexternalhit|facebookcatalog|meta-external|whatsapp|skypeuripreview|'
         .'embedly|quora link|vkshare|preview|headless|lighthouse|pagespeed|gtmetrix|pingdom|uptime|monitor|statuscake|site24x7|'
         .'datadog|newrelic|curl|wget|python|httpclient|httpx|aiohttp|okhttp|go-http|java\\/|libwww|symfony|guzzle|axios|node-fetch|undici|postman|insomnia|'
         .'scrapy|semrush|ahrefs|mj12|dotbot|petalbot|bytespider|yandex|baidu|sogou|exabot|seznam|applebot|amazonbot|duckduck|gptbot|chatgpt|oai-search|claude|'
@@ -38,7 +38,32 @@ class Tracker
         .'mediapartners|adsbot|apis-google|feedfetcher|google-inspectiontool|googleother|google-read-aloud|zgrab|masscan|nmap|nikto|sqlmap|nuclei|'
         .'wordpress|ia_archiver|feedly|inoreader|newsblur/i';
 
+    /** How long a browser counts as a person after a confirmed page view. */
+    private const HUMAN_HOURS = 24;
+
     public function __construct(private SettingsRepository $settings, private GeoIp $geo) {}
+
+    /** Called when the page's script confirms a page view: this browser is a person, not a crawler. */
+    public static function markHuman(string $visitor): void
+    {
+        if (self::validId($visitor)) {
+            rescue(fn () => Cache::put('an:human:'.$visitor, 1, now()->addHours(self::HUMAN_HOURS)), null, false);
+        }
+    }
+
+    /** Whether this website visitor id belongs to a browser that showed a real page recently. */
+    public static function isHuman(?string $visitor): bool
+    {
+        if (! self::validId($visitor)) {
+            return false;
+        }
+        if (rescue(fn () => Cache::has('an:human:'.$visitor), false, false)) {
+            return true;
+        }
+
+        return DB::table('analytics_events')->where('visitor', $visitor)->where('type', 'pageview')
+            ->where('occurred_at', '>=', now()->subHours(self::HUMAN_HOURS))->exists();
+    }
 
     public function enabled(): bool
     {

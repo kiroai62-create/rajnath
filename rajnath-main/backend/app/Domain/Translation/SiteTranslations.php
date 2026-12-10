@@ -87,7 +87,7 @@ class SiteTranslations
     {
         $language = self::languageName($locale);
         $brand = (string) $this->settings->get('brand.name', config('app.name'));
-        [, , $text] = $this->ai->complete([
+        [, , $text] = $this->ai->withPurpose('translate')->complete([
             ['role' => 'system', 'content' => "You translate the user interface and content of an Indian Vedic astrology website ($brand) from English into $language. "
                 ."Use natural, respectful $language as written in India, in the $language script. Keep astrology terms people know (kundli, rashi, dasha, puja, muhurat, Panchang) in their usual $language form. "
                 .'Keep personal and brand names, numbers, prices (₹), dates, times, URLs, email addresses and placeholders like :name or {0} exactly as they are. '

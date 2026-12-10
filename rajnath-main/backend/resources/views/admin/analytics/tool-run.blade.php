@@ -35,6 +35,7 @@
                 <dl class="space-y-2">
                     <div><dt class="text-ink-600">From</dt><dd>{{ $run->channel === 'app' ? 'Mobile app' : 'Website' }} · {{ ucfirst($run->device ?? '—') }} · {{ $C::countryName($run->country) }}</dd></div>
                     <div><dt class="text-ink-600">Language</dt><dd>{{ config('locales.available')[$run->locale] ?? $run->locale }}</dd></div>
+                    <div><dt class="text-ink-600">Time on this tool's page</dt><dd>{{ $timeOnPage >= 60 ? intdiv($timeOnPage, 60).'m '.($timeOnPage % 60).'s' : ($timeOnPage ? $timeOnPage.'s' : '–') }}@if ($session) · <a href="{{ route('admin.analytics.visit', $session) }}">open the whole visit</a>@endif</dd></div>
                     <div><dt class="text-ink-600">PDF downloads</dt><dd>{{ $run->pdf_downloads }}@if ($run->last_pdf_at) (last {{ $run->last_pdf_at->tz('Asia/Kolkata')->format('d M, g:i A') }})@endif</dd></div>
                     <div><dt class="text-ink-600">Customer account</dt><dd>@if ($run->user)<a href="{{ route('admin.customers.show', $run->user) }}">{{ $run->user->name ?: $run->user->phone_e164 }}</a>@else Guest @endif</dd></div>
                     <div><dt class="text-ink-600">Reference</dt><dd class="font-mono text-xs">{{ $run->ref }}</dd></div>
@@ -45,7 +46,8 @@
             <section class="card p-5">
                 <h2 class="text-base">This visitor's recent activity</h2>
                 <ol class="mt-3 space-y-1 text-xs">
-                    @foreach ($events as $e)<li><span class="text-ink-600">{{ \Illuminate\Support\Carbon::parse($e->occurred_at, 'UTC')->tz('Asia/Kolkata')->format('d M, g:i A') }}</span> · {{ str_replace('_', ' ', $e->type) }} · {{ $e->label ?: $e->path }}</li>@endforeach
+                    @foreach ($events as $e)<li><span class="text-ink-600">{{ \Illuminate\Support\Carbon::parse($e->occurred_at, 'UTC')->tz('Asia/Kolkata')->format('d M, g:i A') }}</span> · {{ ['pageview' => 'opened', 'engage' => 'on screen', 'click' => 'clicked', 'tool_run' => 'calculated', 'pdf_download' => 'PDF', 'app_open' => 'app opened', 'app_screen' => 'app screen'][$e->type] ?? $e->type }}
+                        @if ($e->type === 'engage') {{ (int) $e->value >= 60 ? intdiv((int) $e->value, 60).'m '.((int) $e->value % 60).'s' : (int) $e->value.'s' }}@if ($e->depth !== null) · scrolled {{ $e->depth }}%@endif · @endif{{ $e->label ?: $e->path }}</li>@endforeach
                 </ol>
             </section>
             @endif

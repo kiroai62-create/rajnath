@@ -47,11 +47,12 @@
                                 @error($k.'_key')<p class="field-error">{{ $message }}</p>@enderror
                             </div>
                             <x-field :name="$k.'_model'" label="Model" :value="$p['current_model']" :hint="$p['model'] ? 'Default: '.$p['model'] : 'Required'" />
+                            <x-field :name="$k.'_daily_tokens'" label="Daily token limit" type="number" min="0" :value="$p['daily_tokens'] ?: ''" :hint="'0 or empty = no limit. Today: '.number_format($status[$k]['tokens_today']).' tokens'.($status[$k]['over_limit'] ? ' — limit reached, resting until midnight' : '')" />
                             @if ($k === 'cloudflare')
                                 <x-field name="cloudflare_account_id" label="Cloudflare account ID" :value="$cfAccount" />
                             @endif
                         </div>
-                        <p class="mt-2 text-xs text-ink-600">Where to get it: {{ $p['keys'] }}</p>
+                        <p class="mt-2 text-xs text-ink-600">{{ ! empty($p['custom']) ? 'Address: '.$p['base'] : 'Where to get it: '.$p['keys'] }}</p>
                     </fieldset>
                 @endforeach
             </div>
@@ -72,6 +73,28 @@
             </div>
             <button class="btn-primary">Save AI settings</button>
         </form>
+        <section class="card mt-6 p-5 sm:p-6" aria-labelledby="custom-h">
+            <h2 id="custom-h" class="text-lg">Add any OpenAI-compatible platform</h2>
+            <p class="mt-1 max-w-3xl text-sm text-ink-600">freellmapi, LiteLLM, OpenRouter-style gateways, Together, Fireworks, DeepInfra, a self-hosted server… anything that answers <code>POST {base URL}/chat/completions</code> with a Bearer key. It joins the order above: when one fails or reaches its limit, the next one answers automatically. HTTPS only; private network addresses are refused.</p>
+            <form method="POST" action="{{ route('admin.assistant.custom.add') }}" class="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+                @csrf
+                <x-field name="label" label="Name" placeholder="freellmapi" />
+                <x-field name="base" label="Base URL" placeholder="https://your-gateway.example.com/v1" />
+                <x-field name="model" label="Model" placeholder="gpt-4o-mini" />
+                <div><label for="f-ckey" class="field-label">API key(s)</label><textarea id="f-ckey" name="key" rows="1" maxlength="3000" autocomplete="off" class="input font-mono text-xs"></textarea>@error('key')<p class="field-error">{{ $message }}</p>@enderror</div>
+                <x-field name="daily_tokens" label="Daily token limit" type="number" min="0" hint="0 = no limit" />
+                <div class="md:col-span-2 xl:col-span-5"><button class="btn-primary">Add platform</button></div>
+            </form>
+            @php $customs = collect($providers)->filter(fn ($p) => ! empty($p['custom'])); @endphp
+            @if ($customs->isNotEmpty())
+                <ul class="mt-4 divide-y divide-ink-200/60 text-sm">
+                    @foreach ($customs as $id => $c)
+                        <li class="flex flex-wrap items-center justify-between gap-2 py-2"><span><strong>{{ $c['label'] }}</strong> · {{ $c['base'] }} · {{ $c['current_model'] }}</span>
+                            <form method="POST" action="{{ route('admin.assistant.custom.delete', $id) }}" onsubmit="return confirm('Remove this platform and its keys?')">@csrf @method('DELETE')<button class="btn-ghost px-2 text-xs text-danger-700">Remove</button></form></li>
+                    @endforeach
+                </ul>
+            @endif
+        </section>
         <section class="card mt-6 p-5" aria-labelledby="test-h">
             <h2 id="test-h" class="text-base">Test a provider</h2>
             <div class="mt-3 flex flex-wrap gap-2">
@@ -81,6 +104,40 @@
             </div>
         </section>
     @endif
+
+    <section class="card mt-6 min-w-0 p-5" aria-labelledby="usage-h">
+        <h2 id="usage-h" class="text-lg">Usage</h2>
+        <div class="table-wrap mt-3" role="region" aria-label="AI usage by provider" tabindex="0"><table class="table">
+            <thead><tr><th scope="col">Provider</th><th scope="col" class="text-right">Calls today</th><th scope="col" class="text-right">Failed today</th><th scope="col" class="text-right">Tokens today</th><th scope="col" class="text-right">Daily limit</th><th scope="col" class="text-right">Calls, 7 days</th><th scope="col" class="text-right">Tokens, 7 days</th></tr></thead>
+            <tbody>
+            @forelse (collect($usageWeek)->keys()->merge(array_keys($usageToday))->unique() as $k)
+                @php $t = $usageToday[$k] ?? null; $w = $usageWeek[$k] ?? null; @endphp
+                <tr><td>{{ $providers[$k]['label'] ?? $k }}</td>
+                    <td class="text-right tabular-nums">{{ number_format((int) ($t->calls ?? 0)) }}</td><td class="text-right tabular-nums">{{ number_format((int) ($t->failures ?? 0)) }}</td>
+                    <td class="text-right tabular-nums">{{ number_format((int) ($t->tokens_in ?? 0) + (int) ($t->tokens_out ?? 0)) }}</td>
+                    <td class="text-right tabular-nums">{{ ($status[$k]['daily_limit'] ?? 0) ? number_format($status[$k]['daily_limit']) : '—' }}</td>
+                    <td class="text-right tabular-nums">{{ number_format((int) ($w->calls ?? 0)) }}</td><td class="text-right tabular-nums">{{ number_format((int) ($w->tokens_in ?? 0) + (int) ($w->tokens_out ?? 0)) }}</td></tr>
+            @empty
+                <tr><td colspan="7" class="py-6 text-center text-ink-600">No AI calls yet.</td></tr>
+            @endforelse
+            </tbody>
+        </table></div>
+        <details class="mt-4">
+            <summary class="cursor-pointer text-sm font-medium">Last 40 AI calls</summary>
+            <div class="table-wrap mt-3" role="region" aria-label="AI call log" tabindex="0"><table class="table text-xs">
+                <thead><tr><th scope="col">When (IST)</th><th scope="col">Provider · model</th><th scope="col">For</th><th scope="col">Result</th><th scope="col" class="text-right">Tokens</th><th scope="col" class="text-right">Time</th></tr></thead>
+                <tbody>
+                @foreach ($callLog as $c)
+                    <tr><td class="whitespace-nowrap">{{ \Illuminate\Support\Carbon::parse($c->created_at)->tz('Asia/Kolkata')->format('d M, g:i:s A') }}</td>
+                        <td>{{ $providers[$c->provider]['label'] ?? $c->provider }} · {{ $c->model }}</td><td>{{ $c->purpose }}</td>
+                        <td>@if ($c->status === 'ok')<span class="badge-success">ok</span>@elseif ($c->status === 'limit')<span class="badge-gold" title="{{ $c->error }}">limit</span>@else<span class="badge-danger" title="{{ $c->error }}">error</span>@endif</td>
+                        <td class="text-right tabular-nums">{{ $c->tokens_in !== null ? number_format($c->tokens_in + $c->tokens_out) : '—' }}</td><td class="text-right tabular-nums">{{ $c->latency_ms ? round($c->latency_ms / 1000, 1).'s' : '—' }}</td></tr>
+                @endforeach
+                </tbody>
+            </table></div>
+            <p class="mt-2 text-xs text-ink-600">The log keeps 30 days. Questions and answers are not stored here, only the numbers.</p>
+        </details>
+    </section>
 
     <div class="mt-6 grid gap-6 xl:grid-cols-2">
         <section class="card min-w-0 p-5" aria-labelledby="kn-h">

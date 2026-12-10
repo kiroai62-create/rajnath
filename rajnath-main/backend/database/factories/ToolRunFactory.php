@@ -19,6 +19,7 @@ class ToolRunFactory extends Factory
             'tool' => 'numerology',
             'channel' => 'web',
             'visitor' => fake()->uuid(),
+            'verified_at' => now(),
             'inputs' => ['name' => fake()->name(), 'birth_date' => fake()->date('Y-m-d', '-20 years')],
             'summary' => 'Mulank '.fake()->numberBetween(1, 9),
             'country' => 'IN',

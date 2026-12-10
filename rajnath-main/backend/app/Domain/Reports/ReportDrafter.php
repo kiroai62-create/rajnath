@@ -60,7 +60,7 @@ class ReportDrafter
             ."\n\n".$this->chartText($chart, $subjects)
             .($sky ? "\n\nPlanetary transits during the period (Lahiri, IST):\n".mb_substr($sky, 0, 3500) : '');
 
-        [$provider, $model, $text] = $this->ai->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], 9000);
+        [$provider, $model, $text] = $this->ai->withPurpose('report')->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], 9000);
         $json = RashifalWriter::extractJson($text);
         $sections = [];
         foreach ($defs as $k => $_) {
@@ -68,7 +68,7 @@ class ReportDrafter
             $sections[$k] = is_string($v) ? trim(preg_replace('/^#+\s*/m', '', $v)) : '';
         }
         if (count(array_filter($sections, fn ($t) => mb_strlen($t) >= 60)) < min(2, count($defs))) {
-            throw new RuntimeException(AiProviders::PROVIDERS[$provider]['label'].' returned an unusable draft.');
+            throw new RuntimeException($this->ai->label($provider).' returned an unusable draft.');
         }
         DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update([
             'sections' => json_encode($sections, JSON_UNESCAPED_UNICODE), 'ai_drafted_at' => now(), 'ai_provider' => mb_substr($provider.' · '.$model, 0, 60), 'ai_error' => null, 'updated_at' => now(),

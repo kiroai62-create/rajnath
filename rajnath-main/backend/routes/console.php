@@ -1,5 +1,7 @@
 <?php
 
+use App\Domain\Analytics\ToolHistory;
+use App\Domain\Assistant\AiUsage;
 use App\Domain\Assistant\Assistant;
 use App\Domain\Booking\Slots;
 use App\Domain\Content\GocharRashifal;
@@ -25,6 +27,7 @@ Artisan::command('inspire', function () {
 Schedule::call(fn () => app(Reconciler::class)->run())->everyTenMinutes()->name('payments-reconcile')->withoutOverlapping();
 Schedule::command('queue:prune-failed --hours=720')->daily();
 Schedule::command('arj:analytics-prune')->dailyAt('03:10');
+Schedule::call(fn () => ToolHistory::purgeUnverified() + AiUsage::purge())->dailyAt('03:15')->name('bot-runs-and-ai-log-retention');
 Schedule::command('arj:geoip-import --force')->monthlyOn(3, '04:20');
 Schedule::call(fn () => app(PalmReadings::class)->purgeOldPhotos() + ServiceDetails::purgeUnpaid())->dailyAt('03:30')->name('palm-photo-retention');
 Schedule::call(fn () => app(Slots::class)->expireHolds())->everyMinute()->name('booking-holds')->withoutOverlapping();

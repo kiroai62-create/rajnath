@@ -144,7 +144,7 @@ class RashifalWriter
         PLANETARY DATA
         {$sky}
         TXT;
-        [$provider] = $result = $this->ai->complete([
+        [$provider] = $result = $this->ai->withPurpose('rashifal')->complete([
             ['role' => 'system', 'content' => 'You are the Rashifal writer for Acharya Dr. Rajnath Jha\'s website (Vedic astrology, Patna). You write clear, warm, accurate horoscopes from the given transit data and return strict JSON.'],
             ['role' => 'user', 'content' => $prompt],
         ], 8000);

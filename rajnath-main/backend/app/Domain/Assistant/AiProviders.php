@@ -2,6 +2,7 @@
 
 namespace App\Domain\Assistant;
 
+use App\Support\Net\SafeHost;
 use App\Support\Settings\SettingsRepository;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
@@ -54,11 +55,73 @@ class AiProviders
     /** Longest cool-down for a key that hit its limit (daily quotas reset at most a day later). */
     private const MAX_COOLDOWN_SECONDS = 6 * 3600;
 
+    /** What the calls are for (usage log): chat, report, whatsapp, rashifal, translate, general… */
+    private string $purpose = 'general';
+
     public function __construct(private SettingsRepository $settings) {}
+
+    /** Same providers, with the purpose shown in the usage log. */
+    public function withPurpose(string $purpose): static
+    {
+        $c = clone $this;
+        $c->purpose = preg_replace('/[^a-z_]/', '', strtolower($purpose)) ?: 'general';
+
+        return $c;
+    }
+
+    /**
+     * Built-in providers plus the OpenAI-compatible platforms the owner added (freellmapi, LiteLLM,
+     * Together, Fireworks, DeepInfra, any self-hosted gateway…): id => label, base, model, keys, free, custom.
+     *
+     * @return array<string, array{label: string, base: string, model: string, keys: string, free: bool, custom?: bool}>
+     */
+    public function providers(): array
+    {
+        $out = self::PROVIDERS;
+        foreach ($this->customProviders() as $id => $c) {
+            $out[$id] = ['label' => $c['label'], 'base' => $c['base'], 'model' => $c['model'], 'free' => true, 'custom' => true,
+                'keys' => 'Your OpenAI-compatible platform ('.parse_url($c['base'], PHP_URL_HOST).')'];
+        }
+
+        return $out;
+    }
+
+    /** @return array<string, array{label: string, base: string, model: string}> */
+    public function customProviders(): array
+    {
+        $list = json_decode((string) $this->settings->get('ai.custom', '[]'), true);
+        $out = [];
+        foreach (is_array($list) ? $list : [] as $c) {
+            if (is_array($c) && preg_match('/^c_[a-z0-9]{4,20}$/', (string) ($c['id'] ?? '')) && str_starts_with((string) ($c['base'] ?? ''), 'https://')) {
+                $out[$c['id']] = ['label' => mb_substr((string) ($c['label'] ?? 'Custom'), 0, 60), 'base' => rtrim((string) $c['base'], '/'), 'model' => (string) ($c['model'] ?? '')];
+            }
+        }
+
+        return $out;
+    }
+
+    public function label(string $p): string
+    {
+        return (string) ($this->providers()[$p]['label'] ?? $p);
+    }
+
+    /** Daily token budget of a provider (0 = no limit). */
+    public function dailyTokenLimit(string $p): int
+    {
+        return max(0, (int) $this->settings->get("ai.$p.daily_tokens", 0));
+    }
+
+    /** The provider used up its daily token budget (it rests until midnight, India time). */
+    public function overDailyLimit(string $p): bool
+    {
+        $limit = $this->dailyTokenLimit($p);
+
+        return $limit > 0 && AiUsage::tokensToday($p) >= $limit;
+    }
 
     public function model(string $p): string
     {
-        return (string) ($this->settings->get("ai.$p.model") ?: self::PROVIDERS[$p]['model']);
+        return (string) ($this->settings->get("ai.$p.model") ?: ($this->providers()[$p]['model'] ?? ''));
     }
 
     /**
@@ -84,7 +147,7 @@ class AiProviders
     {
         $order = array_filter(explode(',', (string) $this->settings->get('ai.order', self::DEFAULT_ORDER)));
 
-        return array_values(array_filter(array_unique($order), fn ($p) => isset(self::PROVIDERS[$p]) && $this->settings->get("ai.$p.enabled") && $this->configured($p)));
+        return array_values(array_filter(array_unique($order), fn ($p) => isset($this->providers()[$p]) && $this->settings->get("ai.$p.enabled") && $this->configured($p)));
     }
 
     /**
@@ -93,7 +156,7 @@ class AiProviders
      */
     public function order(): array
     {
-        $all = $this->enabledOrder();
+        $all = array_values(array_filter($this->enabledOrder(), fn ($p) => ! $this->overDailyLimit($p)));
         $ready = array_values(array_filter($all, fn ($p) => $this->readyKeys($p) !== []));
 
         return array_values(array_unique(array_merge($ready, $all)));
@@ -124,12 +187,12 @@ class AiProviders
     /**
      * Status of every provider for the admin page.
      *
-     * @return array<string, array{keys: int, ready: int, cooling_until: ?string}>
+     * @return array<string, array{keys: int, ready: int, cooling_until: ?string, tokens_today: int, daily_limit: int, over_limit: bool}>
      */
     public function status(): array
     {
         $out = [];
-        foreach (array_keys(self::PROVIDERS) as $p) {
+        foreach (array_keys($this->providers()) as $p) {
             $keys = $this->keys($p);
             $until = null;
             foreach ($keys as $k) {
@@ -138,7 +201,8 @@ class AiProviders
                     $until = $t;
                 }
             }
-            $out[$p] = ['keys' => count($keys), 'ready' => count($this->readyKeys($p)), 'cooling_until' => $until];
+            $out[$p] = ['keys' => count($keys), 'ready' => count($this->readyKeys($p)), 'cooling_until' => $until,
+                'tokens_today' => AiUsage::tokensToday($p), 'daily_limit' => $this->dailyTokenLimit($p), 'over_limit' => $this->overDailyLimit($p)];
         }
 
         return $out;
@@ -147,7 +211,7 @@ class AiProviders
     /** Clears every cool-down (Admin › AI assistant › "Retry all now"). */
     public function resetCooldowns(): void
     {
-        foreach (array_keys(self::PROVIDERS) as $p) {
+        foreach (array_keys($this->providers()) as $p) {
             foreach ($this->keys($p) as $k) {
                 Cache::forget(self::cooldownKey($p, $k));
             }
@@ -198,7 +262,14 @@ class AiProviders
 
     private function url(string $p): string
     {
-        $base = self::PROVIDERS[$p]['base'];
+        $base = (string) ($this->providers()[$p]['base'] ?? '');
+        if (! empty($this->providers()[$p]['custom'])) {
+            // Admin-entered address: https only and never a private network (checked again here against DNS changes).
+            $host = (string) parse_url($base, PHP_URL_HOST);
+            if (! str_starts_with($base, 'https://') || ($err = Cache::remember('ai.safehost.'.md5($host), 600, fn () => SafeHost::check($host) ?? '')) !== '') {
+                throw new RuntimeException($this->label($p).': address not allowed'.(isset($err) && $err ? ' ('.$err.')' : ''));
+            }
+        }
         if ($p === 'cloudflare') {
             $acct = (string) $this->settings->get('ai.cloudflare.account_id');
             if (! preg_match('/^[a-f0-9]{32}$/', $acct)) {
@@ -228,37 +299,46 @@ class AiProviders
     private function sendRotating(string $p, array $body, int $timeout): Response
     {
         $last = null;
+        $model = (string) ($body['model'] ?? '');
         foreach ($this->keysToTry($p) as $key) {
+            $t0 = hrtime(true);
+            $ms = fn () => (int) ((hrtime(true) - $t0) / 1e6);
             try {
                 $res = $this->send($p, $key, $body, $timeout);
             } catch (ConnectionException $e) {
                 $this->coolDown($p, $key, 60);
-                $last = new RuntimeException(self::PROVIDERS[$p]['label'].': '.mb_substr($e->getMessage(), 0, 160));
+                $last = new RuntimeException($this->label($p).': '.mb_substr($e->getMessage(), 0, 160));
+                AiUsage::record($p, $model, $this->purpose, 'error', null, null, $ms(), $last->getMessage());
 
                 continue;
             }
             if ($res->successful()) {
+                AiUsage::record($p, $model, $this->purpose, 'ok', (int) $res->json('usage.prompt_tokens'), (int) $res->json('usage.completion_tokens'), $ms());
+
                 return $res;
             }
             if (($wait = self::limitSeconds($res)) !== null) {
                 $this->coolDown($p, $key, $wait);
                 $last = $this->errorFrom($p, $res, ' (limit reached; rotating)');
+                AiUsage::record($p, $model, $this->purpose, 'limit', null, null, $ms(), $last->getMessage());
 
                 continue;
             }
             if ($res->serverError()) {
                 $this->coolDown($p, $key, 60);
             }
+            $err = $this->errorFrom($p, $res);
+            AiUsage::record($p, $model, $this->purpose, 'error', null, null, $ms(), 'HTTP '.$res->status().' '.$err->getMessage());
             if (in_array($res->status(), [401, 403], true)) {
                 // A wrong or revoked key: skip it for an hour, the next key may still work.
                 $this->coolDown($p, $key, 3600);
-                $last = $this->errorFrom($p, $res);
+                $last = $err;
 
                 continue;
             }
-            throw $this->errorFrom($p, $res);
+            throw $err;
         }
-        throw $last ?? new RuntimeException(self::PROVIDERS[$p]['label'].': no API key');
+        throw $last ?? new RuntimeException($this->label($p).': no API key');
     }
 
     /** Removes "thinking" blocks some models (MiniMax, DeepSeek, Qwen) put in the answer text. */
@@ -329,7 +409,7 @@ class AiProviders
     {
         $err = $res->json('error.message') ?? $res->json('errors.0.message') ?? $res->json('0.error.message') ?? $res->json('message') ?? ('HTTP '.$res->status());
 
-        return new RuntimeException(self::PROVIDERS[$p]['label'].': '.mb_substr((string) (is_string($err) ? $err : json_encode($err)), 0, 200).$suffix);
+        return new RuntimeException($this->label($p).': '.mb_substr((string) (is_string($err) ? $err : json_encode($err)), 0, 200).$suffix);
     }
 
     /**
@@ -356,7 +436,7 @@ class AiProviders
         }
         $why = $res->json('choices.0.finish_reason') === 'length' ? ' (the model used all its tokens thinking; try a non-reasoning model)' : '';
 
-        throw new RuntimeException(self::PROVIDERS[$p]['label'].': empty reply'.$why);
+        throw new RuntimeException($this->label($p).': empty reply'.$why);
     }
 
     /**
@@ -401,7 +481,7 @@ class AiProviders
                 for ($step = 0; $step < $maxSteps; $step++) {
                     $left = (int) floor($deadline - microtime(true));
                     if ($left < 4) {
-                        throw new RuntimeException(self::PROVIDERS[$p]['label'].': out of time');
+                        throw new RuntimeException($this->label($p).': out of time');
                     }
                     $body = $this->body($p, $convo, 1200);
                     if ($tools && $step < $maxSteps - 1) {
@@ -415,7 +495,7 @@ class AiProviders
                     if (! $calls) {
                         $text = self::cleanText((string) ($msg['content'] ?? ''));
                         if ($text === '') {
-                            throw new RuntimeException(self::PROVIDERS[$p]['label'].': empty reply');
+                            throw new RuntimeException($this->label($p).': empty reply');
                         }
 
                         return [$p, $this->model($p), $text, $in, $out, (int) ((hrtime(true) - $t0) / 1e6)];
@@ -432,7 +512,7 @@ class AiProviders
                             'content' => mb_substr((string) json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 0, 12000)];
                     }
                 }
-                throw new RuntimeException(self::PROVIDERS[$p]['label'].': too many tool steps');
+                throw new RuntimeException($this->label($p).': too many tool steps');
             } catch (Throwable $e) {
                 $errors[] = $e->getMessage();
                 report($e);

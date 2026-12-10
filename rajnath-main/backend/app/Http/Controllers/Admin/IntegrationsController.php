@@ -4,15 +4,18 @@ namespace App\Http\Controllers\Admin;
 
 use App\Domain\Assistant\AiHealth;
 use App\Domain\Assistant\AiProviders;
+use App\Domain\Assistant\AiUsage;
 use App\Domain\Assistant\Assistant;
 use App\Domain\Notify\Fcm;
 use App\Http\Controllers\Controller;
 use App\Jobs\WriteAiRashifal;
 use App\Support\Audit\AuditLogger;
+use App\Support\Net\SafeHost;
 use App\Support\Settings\SettingsRepository;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -89,13 +92,15 @@ class IntegrationsController extends Controller
     {
         $this->authorize('assistant.knowledge');
         $providers = [];
-        foreach (AiProviders::PROVIDERS as $k => $p) {
-            $providers[$k] = $p + ['enabled' => (bool) $this->settings->get("ai.$k.enabled"), 'current_model' => $ai->model($k), 'configured' => $ai->configured($k), 'key_masked' => $this->settings->masked("ai.$k.key")];
+        foreach ($ai->providers() as $k => $p) {
+            $providers[$k] = $p + ['daily_tokens' => $ai->dailyTokenLimit($k), 'enabled' => (bool) $this->settings->get("ai.$k.enabled"), 'current_model' => $ai->model($k), 'configured' => $ai->configured($k), 'key_masked' => $this->settings->masked("ai.$k.key")];
         }
 
         return view('admin.integrations.assistant', [
             'providers' => $providers, 'enabled' => (bool) $this->settings->get('ai.enabled'), 'order' => (string) $this->settings->get('ai.order', AiProviders::DEFAULT_ORDER),
             'status' => $ai->status(),
+            'usageToday' => AiUsage::summary(1), 'usageWeek' => AiUsage::summary(7),
+            'callLog' => DB::table('ai_call_log')->orderByDesc('id')->limit(40)->get(),
             'cfAccount' => $this->settings->get('ai.cloudflare.account_id'), 'limits' => ['user' => Assistant::dailyLimit(auth()->user()), 'guest' => Assistant::dailyLimit(null)],
             'active' => $ai->order(), 'canConfigure' => auth()->user()->can('providers.manage'),
             'knowledge' => DB::table('assistant_knowledge')->orderByDesc('active')->orderBy('title')->get(),
@@ -105,22 +110,25 @@ class IntegrationsController extends Controller
         ]);
     }
 
-    public function saveAssistant(Request $request): RedirectResponse
+    public function saveAssistant(Request $request, AiProviders $ai): RedirectResponse
     {
         $this->authorize('providers.manage');
-        $rules = ['enabled' => ['nullable', 'boolean'], 'order' => ['required', 'array', 'min:1'], 'order.*' => [Rule::in(array_keys(AiProviders::PROVIDERS))],
+        $ids = array_keys($ai->providers());
+        $rules = ['enabled' => ['nullable', 'boolean'], 'order' => ['required', 'array', 'min:1'], 'order.*' => [Rule::in($ids)],
             'daily_user' => ['required', 'integer', 'between:1,500'],
             'cloudflare_account_id' => ['nullable', 'regex:/^[a-f0-9]{32}$/'],
             'web_search' => ['nullable', 'boolean'], 'rashifal_enabled' => ['nullable', 'boolean'], 'rashifal_autopublish' => ['nullable', 'boolean'],
             'reports_enabled' => ['nullable', 'boolean'], 'whatsapp_bot' => ['nullable', 'boolean']];
-        foreach (array_keys(AiProviders::PROVIDERS) as $p) {
+        foreach ($ids as $p) {
+            $rules["{$p}_daily_tokens"] = ['nullable', 'integer', 'min:0', 'max:1000000000'];
             $rules["{$p}_enabled"] = ['nullable', 'boolean'];
             $rules["{$p}_key"] = ['nullable', 'string', 'max:3000', 'regex:/^[A-Za-z0-9_\-.:\/+=\s,]+$/'];
             $rules["{$p}_clear"] = ['nullable', 'boolean'];
             $rules["{$p}_model"] = ['nullable', 'string', 'max:100', 'regex:/^[A-Za-z0-9@\/._:\-]+$/'];
         }
         $d = $request->validate($rules, ['cloudflare_account_id.regex' => 'The Cloudflare account ID is 32 hexadecimal characters.']);
-        foreach (array_keys(AiProviders::PROVIDERS) as $p) {
+        foreach ($ids as $p) {
+            $this->settings->set("ai.$p.daily_tokens", (int) ($d["{$p}_daily_tokens"] ?? 0), group: 'ai');
             $this->settings->set("ai.$p.enabled", (bool) ($d["{$p}_enabled"] ?? false), group: 'ai');
             if (! empty($d["{$p}_key"])) {
                 // Several keys rotate when one reaches its limit: stored one per line.
@@ -152,6 +160,54 @@ class IntegrationsController extends Controller
             : 'AI settings saved. Test each provider below. With a working key, Rashifal for today, this week, month and year is now being written with AI.');
     }
 
+    /** Adds an OpenAI-compatible platform (base URL + key + model); it joins the rotation like the built-in ones. */
+    public function addCustomProvider(Request $request, AiProviders $ai): RedirectResponse
+    {
+        $this->authorize('providers.manage');
+        $d = $request->validate([
+            'label' => ['required', 'string', 'max:60'],
+            'base' => ['required', 'string', 'max:300', 'url:https', 'regex:#^https://[^\s?#]+$#'],
+            'model' => ['required', 'string', 'max:100', 'regex:/^[A-Za-z0-9@\/._:\-]+$/'],
+            'key' => ['required', 'string', 'max:3000', 'regex:/^[A-Za-z0-9_\-.:\/+=\s,]+$/'],
+            'daily_tokens' => ['nullable', 'integer', 'min:0', 'max:1000000000'],
+        ], ['base.regex' => 'Enter the base URL without ? or #, e.g. https://api.example.com/v1']);
+        $base = rtrim(preg_replace('#/chat/completions/?$#', '', trim($d['base'])), '/');
+        if ($err = SafeHost::check((string) parse_url($base, PHP_URL_HOST))) {
+            return back()->withErrors(['base' => $err])->withInput();
+        }
+        $list = array_values($ai->customProviders());
+        if (count($list) >= 20) {
+            return back()->withErrors(['base' => 'At most 20 custom platforms.']);
+        }
+        $all = json_decode((string) $this->settings->get('ai.custom', '[]'), true) ?: [];
+        $id = 'c_'.strtolower(Str::random(8));
+        $all[] = ['id' => $id, 'label' => strip_tags(trim($d['label'])), 'base' => $base, 'model' => trim($d['model'])];
+        $this->settings->set('ai.custom', json_encode(array_values($all)), group: 'ai');
+        $keys = array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,]+/', $d['key']) ?: []))));
+        $this->settings->set("ai.$id.key", implode("\n", array_slice($keys, 0, 20)), secret: true, group: 'ai');
+        $this->settings->set("ai.$id.enabled", true, group: 'ai');
+        $this->settings->set("ai.$id.daily_tokens", (int) ($d['daily_tokens'] ?? 0), group: 'ai');
+        $order = array_filter(explode(',', (string) $this->settings->get('ai.order', AiProviders::DEFAULT_ORDER)));
+        $this->settings->set('ai.order', implode(',', array_unique([...$order, $id])), group: 'ai');
+        $this->audit->record('providers.ai_custom_added', null, ['id' => $id, 'host' => parse_url($base, PHP_URL_HOST)]);
+
+        return back()->with('status', $d['label'].' added at the end of the order. Press "Test" to check it.');
+    }
+
+    public function deleteCustomProvider(string $id): RedirectResponse
+    {
+        $this->authorize('providers.manage');
+        abort_unless(preg_match('/^c_[a-z0-9]{4,20}$/', $id), 404);
+        $all = array_values(array_filter(json_decode((string) $this->settings->get('ai.custom', '[]'), true) ?: [], fn ($c) => ($c['id'] ?? '') !== $id));
+        $this->settings->set('ai.custom', json_encode($all), group: 'ai');
+        $this->settings->set("ai.$id.key", '', secret: true, group: 'ai');
+        $this->settings->set("ai.$id.enabled", false, group: 'ai');
+        $this->settings->set('ai.order', implode(',', array_filter(explode(',', (string) $this->settings->get('ai.order', '')), fn ($p) => $p !== $id)), group: 'ai');
+        $this->audit->record('providers.ai_custom_deleted', null, ['id' => $id]);
+
+        return back()->with('status', 'Platform removed.');
+    }
+
     public function resetAiCooldowns(AiProviders $ai): RedirectResponse
     {
         $this->authorize('providers.manage');
@@ -164,17 +220,17 @@ class IntegrationsController extends Controller
     public function testAssistant(Request $request, AiProviders $ai): RedirectResponse
     {
         $this->authorize('providers.manage');
-        $p = $request->validate(['provider' => ['required', Rule::in(array_keys(AiProviders::PROVIDERS))]])['provider'];
+        $p = $request->validate(['provider' => ['required', Rule::in(array_keys($ai->providers()))]])['provider'];
         if (! $ai->configured($p)) {
-            return back()->withErrors(['provider' => AiProviders::PROVIDERS[$p]['label'].' needs an API key and a model first.']);
+            return back()->withErrors(['provider' => $ai->label($p).' needs an API key and a model first.']);
         }
         try {
             // Reasoning models (e.g. openai/gpt-oss-120b on Groq) spend tokens thinking first, so the limit must leave room for the answer.
-            [$text, , , $ms] = $ai->call($p, [['role' => 'user', 'content' => 'Reply with the single word OK.']], 300);
+            [$text, , , $ms] = $ai->withPurpose('test')->call($p, [['role' => 'user', 'content' => 'Reply with the single word OK.']], 300);
             $this->audit->record('providers.ai_test', null, ['provider' => $p, 'result' => 'ok']);
             AiHealth::ok();
 
-            return back()->with('status', AiProviders::PROVIDERS[$p]['label'].' ('.$ai->model($p).") answered in {$ms} ms: “".mb_substr($text, 0, 40).'”');
+            return back()->with('status', $ai->label($p).' ('.$ai->model($p).") answered in {$ms} ms: “".mb_substr($text, 0, 40).'”');
         } catch (Throwable $e) {
             report($e);
             $this->audit->record('providers.ai_test', null, ['provider' => $p, 'result' => 'failed']);

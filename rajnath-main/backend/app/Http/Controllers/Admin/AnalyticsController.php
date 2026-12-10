@@ -150,7 +150,7 @@ class AnalyticsController extends Controller
         $r = $this->range($request);
         $f = $request->validate(['tool' => ['nullable', Rule::in(array_keys(ToolHistory::allTools()))], 'channel' => ['nullable', 'in:web,app'], 'pdf' => ['nullable', 'boolean']]);
         $history = $request->user()->can('tools.history')
-            ? ToolRun::query()->with('user')->whereBetween('created_at', [$r->from->utc(), $r->to->utc()])
+            ? ToolRun::query()->with('user')->whereBetween('created_at', [$r->from->utc(), $r->to->utc()])->whereNotNull('verified_at')
                 ->when($f['tool'] ?? null, fn ($q, $t) => $q->where('tool', $t))->when($f['channel'] ?? null, fn ($q, $c) => $q->where('channel', $c))
                 ->when(! empty($f['pdf']), fn ($q) => $q->where('pdf_downloads', '>', 0))
                 ->orderByDesc('id')->paginate(30)->withQueryString()
@@ -166,6 +166,8 @@ class AnalyticsController extends Controller
             'countries' => $r->top(clone $runs, 'country'),
             'pdfOff' => collect(array_keys(Tools::TOOLS))->filter(fn ($s) => ! $pdf->template($s)['enabled'])->values()->all(),
             'pages' => $r->top($r->events('pageview')->whereIn('route', array_keys(self::FREE_PAGES)), 'route', 20),
+            'engagement' => $r->freeToolEngagement(), 'freeTotals' => $r->freeToolTotals(), 'freeVisits' => $r->freeToolSessions(),
+            'runTimes' => $history ? collect($history->items())->mapWithKeys(fn ($run) => [$run->id => Reports::timeOnToolPage($run->visitor, $run->tool, CarbonImmutable::parse($run->created_at))])->all() : [],
         ]);
     }
 
@@ -182,8 +184,12 @@ class AnalyticsController extends Controller
             }
         }
 
-        return view('admin.analytics.tool-run', ['run' => $run->load('user'), 'display' => $display, 'events' => $run->visitor
-            ? DB::table('analytics_events')->where('visitor', $run->visitor)->whereIn('type', ['pageview', 'tool_run', 'pdf_download', 'app_open'])->orderByDesc('id')->limit(25)->get()
+        return view('admin.analytics.tool-run', ['run' => $run->load('user'), 'display' => $display,
+            'timeOnPage' => Reports::timeOnToolPage($run->visitor, $run->tool, CarbonImmutable::parse($run->created_at)),
+            'session' => $run->visitor ? DB::table('analytics_events')->where('visitor', $run->visitor)->where('type', 'pageview')
+                ->whereBetween('occurred_at', [CarbonImmutable::parse($run->created_at)->subHour(), CarbonImmutable::parse($run->created_at)->addHour()])->orderByDesc('id')->value('session') : null,
+            'events' => $run->visitor
+            ? DB::table('analytics_events')->where('visitor', $run->visitor)->whereIn('type', ['pageview', 'engage', 'click', 'tool_run', 'pdf_download', 'app_open', 'app_screen'])->orderByDesc('id')->limit(60)->get()
             : collect()]);
     }
 
@@ -207,7 +213,7 @@ class AnalyticsController extends Controller
         $this->authorize('tools.history');
         $r = $this->range($request);
         $this->audit->record('analytics.tool_runs_exported', null, ['from' => $r->from->toDateString(), 'to' => $r->to->toDateString()]);
-        $rows = ToolRun::query()->whereBetween('created_at', [$r->from->utc(), $r->to->utc()])->lazyByIdDesc(500);
+        $rows = ToolRun::query()->whereBetween('created_at', [$r->from->utc(), $r->to->utc()])->whereNotNull('verified_at')->lazyByIdDesc(500);
         $safe = fn ($v) => preg_match('/^[=+\-@\t\r]/', (string) $v) ? "'".$v : (string) $v;
 
         return response()->streamDownload(function () use ($rows, $safe) {

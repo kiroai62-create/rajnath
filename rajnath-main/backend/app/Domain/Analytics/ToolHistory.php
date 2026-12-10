@@ -46,7 +46,7 @@ class ToolHistory
      */
     public function lookup(string $tool, array $inputs, string $summary, Request $request, string $channel = 'web', ?string $visitor = null): ?ToolRun
     {
-        if (! $this->enabled() || ! isset(self::LOOKUPS[$tool]) || $this->tracker->ignored($request) && ! $request->hasHeader('X-App-Install')) {
+        if (! $this->enabled() || ! isset(self::LOOKUPS[$tool]) || ($channel === 'web' && $this->tracker->ignored($request))) {
             return null;
         }
         $user = $request->user('sanctum') ?? $request->user();
@@ -60,9 +60,11 @@ class ToolHistory
             $run = ToolRun::create([
                 'tool' => $tool, 'channel' => $channel, 'user_id' => $user?->id, 'visitor' => $visitor, 'inputs' => array_filter($inputs, fn ($v) => $v !== null && $v !== ''),
                 'summary' => mb_substr($summary, 0, 300), 'country' => $this->tracker->country($request), 'device' => $device['device'], 'locale' => app()->getLocale(),
+                'verified_at' => $this->isPerson($channel, $visitor, $user?->id) ? now() : null,
             ]);
-            $this->tracker->record('tool_run', ['channel' => $channel, 'visitor' => $visitor, 'user_id' => $run->user_id, 'label' => $tool,
-                'path' => '/'.ltrim($request->path(), '/'), 'country' => $run->country, 'locale' => $run->locale] + $device);
+            if ($run->verified_at) {
+                $this->recordEvent($run, '/'.ltrim($request->path(), '/'), $device);
+            }
 
             return $run;
         } catch (Throwable $e) {
@@ -105,8 +107,8 @@ class ToolHistory
      */
     public function record(string $slug, array $in, array $result, Request $request, string $channel = 'web', ?string $visitor = null): ?ToolRun
     {
-        if (! $this->enabled()) {
-            return null;
+        if (! $this->enabled() || ($channel === 'web' && $this->tracker->ignored($request))) {
+            return null;   // crawlers, scripts and previews are never counted
         }
         try {
             foreach (['', 'a_', 'b_'] as $p) {
@@ -120,13 +122,16 @@ class ToolHistory
                 return $same;   // the same calculation sent again (refresh, double tap, the assistant asking twice)
             }
             $device = Tracker::device((string) $request->userAgent());
+            $userId = $request->user('sanctum')?->id ?? $request->user()?->id;
             $run = ToolRun::create([
-                'tool' => $slug, 'channel' => $channel, 'user_id' => $request->user('sanctum')?->id ?? $request->user()?->id,
+                'tool' => $slug, 'channel' => $channel, 'user_id' => $userId,
                 'visitor' => $visitor, 'inputs' => $in, 'summary' => $summary,
                 'country' => $this->tracker->country($request), 'device' => $device['device'], 'locale' => app()->getLocale(),
+                'verified_at' => $this->isPerson($channel, $visitor, $userId) ? now() : null,
             ]);
-            $this->tracker->record('tool_run', ['channel' => $channel, 'visitor' => $visitor, 'user_id' => $run->user_id, 'label' => $slug,
-                'path' => '/tools/'.$slug, 'country' => $run->country, 'locale' => $run->locale] + $device);
+            if ($run->verified_at) {
+                $this->recordEvent($run, '/tools/'.$slug, $device);
+            }
 
             return $run;
         } catch (Throwable $e) {
@@ -134,6 +139,48 @@ class ToolHistory
 
             return null;
         }
+    }
+
+    /**
+     * A run counts as a person's when it comes from the app, a signed-in customer, or a browser that
+     * showed a real page (confirmed by the page's script). Other runs wait for that confirmation.
+     */
+    private function isPerson(string $channel, ?string $visitor, ?int $userId): bool
+    {
+        if ($userId !== null) {
+            return true;
+        }
+        // The app sends a random install id; scripts that only fake "Dart/" get a daily hash ("h-…") and wait.
+        if ($channel === 'app') {
+            return $visitor !== null && ! str_starts_with($visitor, 'h-') && Tracker::validId($visitor);
+        }
+
+        return Tracker::isHuman($visitor);
+    }
+
+    /** @param array{device: string, os: string, browser: string} $device */
+    private function recordEvent(ToolRun $run, string $path, array $device): void
+    {
+        $this->tracker->record('tool_run', ['channel' => $run->channel, 'visitor' => $run->visitor, 'user_id' => $run->user_id, 'label' => $run->tool,
+            'path' => mb_substr($path, 0, 300), 'country' => $run->country, 'locale' => $run->locale] + $device);
+    }
+
+    /** After a page view is confirmed: the same browser's waiting runs of the last 2 hours become counted. */
+    public function verifyVisitor(string $visitor): void
+    {
+        rescue(function () use ($visitor) {
+            ToolRun::query()->where('visitor', $visitor)->whereNull('verified_at')->where('created_at', '>=', now()->subHours(2))->get()
+                ->each(function (ToolRun $run) {
+                    $run->forceFill(['verified_at' => now()])->save();
+                    $this->recordEvent($run, self::isCalculator($run->tool) ? '/tools/'.$run->tool : '/'.$run->tool, ['device' => (string) $run->device, 'os' => 'Other', 'browser' => 'Other']);
+                });
+        }, null, true);
+    }
+
+    /** Deletes runs that were never confirmed as a person's (crawlers, scripts) after a day. */
+    public static function purgeUnverified(): int
+    {
+        return ToolRun::query()->whereNull('verified_at')->where('created_at', '<', now()->subDay())->delete();
     }
 
     /** Short result line, e.g. "Lagna Simha · Moon sign Vrishabha · Nakshatra Rohini 2". */
