@@ -86,6 +86,7 @@ class AiProviderWiringTest extends TestCase
     {
         $this->groq();
         Http::fake(['api.groq.com/*' => Http::response(['choices' => [['message' => ['role' => 'assistant', 'content' => 'Namaste ji'], 'finish_reason' => 'stop']]])]);
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'Aaj ka panchang?'])->assertOk()->assertJsonPath('reply', 'Namaste ji')->assertJsonPath('mode', 'ai');
+        $u = \App\Models\User::factory()->create();
+        $this->withToken($u->createToken('t', ['customer'])->plainTextToken)->postJson('/api/v1/assistant/chat', ['message' => 'Aaj ka panchang?'])->assertOk()->assertJsonPath('reply', 'Namaste ji')->assertJsonPath('mode', 'ai');
     }
 }

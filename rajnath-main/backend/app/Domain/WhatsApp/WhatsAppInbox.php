@@ -7,6 +7,40 @@ use Illuminate\Support\Facades\DB;
 /** Stores WhatsApp contacts and messages (both directions) for the admin inbox. */
 class WhatsAppInbox
 {
+    /**
+     * The contact of a chat whose number is hidden (WhatsApp "LID"). When the number is known too, the LID chat and
+     * the number's contact become one.
+     */
+    public function contactByJid(string $jid, ?string $e164, ?string $name = null): object
+    {
+        if ($e164) {
+            $c = $this->contact($e164, $name);
+            if (! $c->wa_jid) {
+                DB::table('whatsapp_contacts')->where('wa_jid', $jid)->where('id', '!=', $c->id)->update(['wa_jid' => null]);
+                DB::table('whatsapp_contacts')->where('id', $c->id)->update(['wa_jid' => $jid]);
+            }
+
+            return DB::table('whatsapp_contacts')->find($c->id);
+        }
+        $c = DB::table('whatsapp_contacts')->where('wa_jid', $jid)->first();
+        if (! $c) {
+            DB::table('whatsapp_contacts')->insertOrIgnore(['wa_jid' => $jid, 'name' => $name ? mb_substr(strip_tags($name), 0, 120) : null, 'created_at' => now(), 'updated_at' => now()]);
+            $c = DB::table('whatsapp_contacts')->where('wa_jid', $jid)->first();
+        }
+
+        return $c;
+    }
+
+    /** The customer told us their number in a hidden-number chat: remember it (unless another chat already has it). */
+    public function attachPhone(object $contact, string $e164): void
+    {
+        if ($contact->phone_e164 || DB::table('whatsapp_contacts')->where('phone_e164', $e164)->exists()) {
+            return;
+        }
+        $userId = DB::table('users')->where('phone_e164', $e164)->where('kind', 'customer')->value('id');
+        DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['phone_e164' => $e164, 'user_id' => $contact->user_id ?? $userId, 'updated_at' => now()]);
+    }
+
     /** The contact row for a number, created on first use and linked to the customer account with that mobile. */
     public function contact(string $e164, ?string $name = null): object
     {

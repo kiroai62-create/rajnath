@@ -119,17 +119,22 @@ class ToolHistoryAndPdfTest extends TestCase
         $this->syncRbac();
         DB::table('places')->insert(['id' => 1260086, 'name' => 'Patna', 'ascii_name' => 'Patna', 'admin1' => 'Bihar', 'country_code' => 'IN', 'country' => 'India', 'lat' => 25.59408, 'lng' => 85.13563, 'tz_name' => 'Asia/Kolkata', 'population' => 1]);
         $web = $this->withHeaders(['User-Agent' => self::UA]);
-        $vid = $web->get('/panchang?date=2026-11-20&place_id=1260086')->assertOk()->getCookie(Tracker::VISITOR_COOKIE)->getValue();
-        $web->withCookie(Tracker::VISITOR_COOKIE, $vid)->get('/panchang?date=2026-11-20&place_id=1260086')->assertOk();   // a refresh counts once
+        $first = $web->get('/panchang?date=2026-11-20&place_id=1260086')->assertOk();
+        $vid = $first->getCookie(Tracker::VISITOR_COOKIE)->getValue();
+        $web->withCookie(Tracker::VISITOR_COOKIE, $vid);
+        $web->get('/panchang?date=2026-11-20&place_id=1260086')->assertOk();   // a refresh counts once
         $web->get('/muhurat/vivah?month=2026-12')->assertOk();
         $web->get('/festivals?year=2026')->assertOk();
         $web->get('/calendar?month=2026-12')->assertOk();
         $web->get('/gochar/saturn')->assertOk();
+        $this->assertSame(0, DB::table('tool_runs')->whereNotNull('verified_at')->where('channel', 'web')->count(), 'not counted until a real page view');
+        preg_match('/<meta name="arj-pv" content="([A-Za-z0-9]{32})">/', (string) $first->getContent(), $m);
+        $web->post(route('analytics.event'), ['type' => 'pageview', 'pv' => $m[1], 'path' => '/panchang'])->assertNoContent();
         $this->flushHeaders()->withHeaders(['User-Agent' => 'Dart/3.9 (dart:io)', 'X-App-Install' => 'abcdef12-3456-7890-abcd-ef1234567890'])
             ->getJson('/api/v1/panchang?date=2026-11-21&place_id=1260086')->assertOk();
 
         $this->assertSame(['calendar' => 1, 'festivals' => 1, 'gochar' => 1, 'muhurat' => 1, 'panchang' => 2],
-            DB::table('tool_runs')->selectRaw('tool, count(*) as n')->groupBy('tool')->orderBy('tool')->pluck('n', 'tool')->map(fn ($n) => (int) $n)->all());
+            DB::table('tool_runs')->whereNotNull('verified_at')->selectRaw('tool, count(*) as n')->groupBy('tool')->orderBy('tool')->pluck('n', 'tool')->map(fn ($n) => (int) $n)->all());
         $this->assertSame('app', DB::table('tool_runs')->where('tool', 'panchang')->orderByDesc('id')->value('channel'));
         $page = $this->asStaff($this->makeStaff(['owner']))->get(route('admin.analytics.tools'))->assertOk()
             ->assertSee('Panchang 2026-11-20 · Patna')->assertSee('Shubh muhurat')->assertSee('Vrat calendar')->assertSee('Free pages viewed');

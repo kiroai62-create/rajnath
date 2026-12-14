@@ -140,7 +140,9 @@ class Slots
         if ($n) {
             $b = DB::table('bookings')->where('ref', $ref)->first();
             $online = in_array($b->mode, Meetings::ONLINE_MODES, true);
-            $this->notify($b, 'Consultation confirmed', 'Your consultation is confirmed for '.self::when($b).'.'.($online ? ' Your call link is in My bookings and will also be sent to you.' : ' Please come to the office on time.'));
+            $snap = json_decode($order->snapshot, true) ?: [];
+            $this->notify($b, 'Booking confirmed', "Thank you, your consultation is booked.\n".Checkout::bookingDetails(DB::table('orders')->find($order->id), $snap)."\n"
+                .($online ? 'Your call link is in My bookings and will also be sent to you before the call.' : 'Please come to the office 10 minutes early.'));
             SyncMeeting::dispatch($b->id, 'confirm')->afterCommit();
         }
     }
@@ -161,7 +163,7 @@ class Slots
             if ($b->order_id) {
                 // cancel() only acts on pending_payment orders and releases the hold via onOrderCancelled.
                 // If the payment landed meanwhile the order is paid and the booking stays (confirmed by onOrderPaid).
-                $this->checkout->cancel(DB::table('orders')->find($b->order_id));
+                $this->checkout->cancel(DB::table('orders')->find($b->order_id), 'expired');
                 $n += (int) (DB::table('bookings')->where('id', $b->id)->value('status') === 'cancelled');
             } elseif ($this->release($b->id, 'cancelled', 'held')) {
                 $n++;

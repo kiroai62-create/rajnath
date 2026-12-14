@@ -77,10 +77,9 @@ class AppLanguageAndPujaApiTest extends TestCase
         $this->assertSame('Kankarbagh, Patna', $r->address);
 
         $this->withToken($token)->getJson('/api/v1/me/puja-requests')->assertOk()->assertJsonPath('data.0.ref', $r->ref)->assertJsonPath('data.0.status', 'new');
-        // visitors without an account can send one too
+        // visitors without an account must sign in first (no guest mode)
         $this->flushHeaders();
         $this->app['auth']->forgetGuards();
-        $this->postJson('/api/v1/puja-requests', ['puja_type' => 'Rudrabhishek', 'mode' => 'online'] + $body)->assertCreated();
-        $this->assertNull(PujaRequest::latest('id')->first()->user_id);
+        $this->postJson('/api/v1/puja-requests', ['puja_type' => 'Rudrabhishek', 'mode' => 'online'] + $body)->assertUnauthorized();
     }
 }

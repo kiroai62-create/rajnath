@@ -2,15 +2,17 @@
 
 namespace App\Domain\Payments;
 
+use App\Domain\Booking\Slots;
 use App\Models\Offering;
+use App\Models\OfferingVariant;
 use App\Support\Settings\SettingsRepository;
 use Illuminate\Support\Facades\DB;
 
 /**
  * How much of a service is paid at booking.
  *
- *  - Consultations with Acharya Ji (and any service the owner lists as "full payment") are paid
- *    100 % before anything is scheduled.
+ *  - Live consultations booked on the calendar (Acharya Ji or a team astrologer), and any service the
+ *    owner lists as "full payment", are paid 100 % before anything is scheduled.
  *  - Every other service is booked with a small advance (5 % by default). The rest (the balance)
  *    is paid when the work is done: for reports, the customer sees a preview and pays the balance
  *    to download the complete PDF.
@@ -27,7 +29,7 @@ class PaymentPlan
 
     public function enabled(): bool
     {
-        return (bool) $this->settings->get('payments.advance_enabled', true);
+        return (bool) $this->settings->get('payments.advance_enabled', (bool) config('services.payments.advance_default', true));
     }
 
     public function percent(): int
@@ -46,10 +48,16 @@ class PaymentPlan
     /**
      * The plan for one service order: ['type' => 'full'] or ['type' => 'advance', 'percent' => 5].
      */
-    public function forOffering(Offering|string $offering): array
+    public function forOffering(Offering|string $offering, ?OfferingVariant $variant = null): array
     {
         $slug = is_string($offering) ? $offering : $offering->slug;
         if (! $this->enabled() || $this->percent() >= 100 || in_array($slug, $this->fullUpfrontSlugs(), true)) {
+            return ['type' => 'full'];
+        }
+        // Live consultations (a calendar time with Acharya Ji or a team astrologer) are always paid in full:
+        // the work is the call itself, so there is nothing to hold back until a balance is paid.
+        if ($variant ? Slots::bookable($variant) : (! is_string($offering) && $offering->relationLoaded('variants') && $offering->variants->where('active', true)->isNotEmpty()
+            && $offering->variants->where('active', true)->every(fn ($v) => Slots::bookable($v)))) {
             return ['type' => 'full'];
         }
 

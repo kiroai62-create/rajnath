@@ -22,6 +22,9 @@ return [
         'graph_version' => env('WA_GRAPH_VERSION', 'v21.0'),
     ],
 
+    // Services booked with an advance until the owner changes it in Admin › Payments setup (tests switch it off).
+    'payments' => ['advance_default' => (bool) env('ARJ_ADVANCE_DEFAULT', true)],
+
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),
     ],

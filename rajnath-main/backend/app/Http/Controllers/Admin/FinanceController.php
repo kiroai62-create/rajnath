@@ -11,6 +11,8 @@ use App\Domain\Payments\Refunds;
 use App\Domain\Payments\PaymentPlan;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Store\Shiprocket;
+use App\Domain\Notify\Notifier;
+use App\Domain\Payments\Checkout;
 use App\Http\Controllers\Controller;
 use App\Support\Audit\AuditLogger;
 use App\Support\Money;
@@ -56,6 +58,30 @@ class FinanceController extends Controller
 
         return view('admin.finance.order', ['o' => $o, 'snap' => json_decode($o->snapshot, true), 'payments' => DB::table('payments')->where('order_id', $o->id)->get(),
             'refunds' => DB::table('refunds')->where('order_id', $o->id)->get(), 'customer' => DB::table('users')->find($o->user_id)]);
+    }
+
+    /** Fixes the date and time of a paid service (no calendar slot) and tells the customer by app, email and WhatsApp. */
+    public function confirmAppointment(Request $request, string $ref, AuditLogger $audit): RedirectResponse
+    {
+        $this->authorize('bookings.manage');
+        $o = DB::table('orders')->where('ref', $ref)->first();
+        abort_unless($o && $o->kind === 'service' && in_array($o->status, ['paid', 'partially_refunded'], true), 404);
+        abort_if(DB::table('bookings')->where('order_id', $o->id)->exists(), 422, 'This booking has a calendar time; move it from Bookings & hours.');
+        $d = $request->validate(['at' => ['required', 'date_format:Y-m-d\TH:i'], 'note' => ['nullable', 'string', 'max:500']]);
+        $at = \Carbon\CarbonImmutable::createFromFormat('Y-m-d\TH:i', $d['at'], 'Asia/Kolkata');
+        if ($at->lt(now('Asia/Kolkata')->subMinutes(30))) {
+            return back()->withErrors(['at' => 'Choose the current time or a later time.']);
+        }
+        $first = $o->appointment_at === null;
+        DB::table('orders')->where('id', $o->id)->update(['appointment_at' => $at->utc(), 'appointment_note' => $d['note'] ?? null, 'updated_at' => now()]);
+        $snap = json_decode($o->snapshot, true) ?: [];
+        app(Notifier::class)->send((int) $o->user_id, 'booking', $first ? 'Date and time confirmed' : 'New date and time',
+            ($first ? 'Acharya Ji\'s team has confirmed your booking for ' : 'Your booking has been moved to ').$at->format('D, d M Y \a\t g:i A').' IST.'."\n"
+            .Checkout::bookingDetails(DB::table('orders')->find($o->id), $snap).(! empty($d['note']) ? "\nNote: ".$d['note'] : ''),
+            $o->ref, route('account.receipt', $o->ref));
+        $audit->record('order.appointment_set', null, ['order' => $o->ref, 'at' => $at->toIso8601String()]);
+
+        return back()->with('status', 'Date and time saved. The customer was told by app, email and WhatsApp.');
     }
 
     public function requestRefund(Request $request, string $ref, Refunds $refunds): RedirectResponse

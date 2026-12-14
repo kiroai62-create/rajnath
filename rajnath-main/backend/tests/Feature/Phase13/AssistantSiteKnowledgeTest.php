@@ -59,7 +59,8 @@ class AssistantSiteKnowledgeTest extends TestCase
 
             return Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['role' => 'assistant', 'content' => 'Ji haan.']]]]);
         }]);
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'Ye mere liye sahi hai?', 'page' => 'product:ruby-manik'])->assertOk();
+        $u = \App\Models\User::factory()->create();
+        $this->withToken($u->createToken('t', ['customer'])->plainTextToken)->postJson('/api/v1/assistant/chat', ['message' => 'Ye mere liye sahi hai?', 'page' => 'product:ruby-manik'])->assertOk();
         $system = $sent[0]['messages'][0]['content'];
         $this->assertStringContainsString('product:ruby-manik', $system);
         $this->assertStringContainsString('product_details', $system);

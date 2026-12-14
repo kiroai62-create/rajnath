@@ -69,6 +69,9 @@ class WebsiteAndCatalogueTest extends TestCase
 
     public function test_enquiry_submission_and_admin_follow_up(): void
     {
+        $this->post('/enquiries', ['name' => 'Guest', 'phone' => '9835258203', 'consent' => '1'])->assertRedirect(route('account.sign-in'));
+        $this->assertSame(0, Enquiry::count(), 'enquiries need an OTP-verified sign-in');
+        $this->actingAs(User::factory()->create());
         $this->post('/enquiries', ['offering' => 'vastu-consultation', 'name' => 'Ramesh', 'phone' => '91234 56789', 'language' => 'Hindi', 'message' => 'Flat in Patna', 'consent' => '1'])
             ->assertRedirect();
         $e = Enquiry::firstOrFail();
@@ -90,6 +93,7 @@ class WebsiteAndCatalogueTest extends TestCase
 
     public function test_enquiry_validation_honeypot_and_csv_injection(): void
     {
+        $this->actingAs(User::factory()->create());
         $this->post('/enquiries', ['name' => 'X', 'phone' => '123', 'consent' => '1'])->assertSessionHasErrors('phone');
         $this->post('/enquiries', ['name' => 'X', 'phone' => '9835258203'])->assertSessionHasErrors('consent');
         $this->post('/enquiries', ['name' => 'Bot', 'phone' => '9835258203', 'consent' => '1', 'website' => 'http://spam'])->assertRedirect();

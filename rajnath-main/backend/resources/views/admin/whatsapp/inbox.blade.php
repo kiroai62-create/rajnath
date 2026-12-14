@@ -10,7 +10,7 @@
     <ul class="card mt-5 divide-y divide-ink-200/60">
         @forelse ($rows as $c)
             <li><a href="{{ route('admin.whatsapp.inbox.show', $c->id) }}" class="flex flex-wrap items-center justify-between gap-3 p-4 hover:bg-ivory-50">
-                <span class="min-w-0"><span class="font-medium">{{ $c->name ?: $c->phone_e164 }}</span> <span class="text-xs text-ink-600">{{ $c->phone_e164 }}{{ $c->customer ? ' · account: '.$c->customer : '' }}</span>
+                <span class="min-w-0"><span class="font-medium">{{ $c->name ?: ($c->phone_e164 ?: 'WhatsApp customer') }}</span> <span class="text-xs text-ink-600">{{ $c->phone_e164 ?: 'number hidden' }}{{ $c->customer ? ' · account: '.$c->customer : '' }}</span>
                     <span class="block truncate text-sm text-ink-600">{{ \Illuminate\Support\Str::limit((string) $c->last_body, 110) }}</span></span>
                 <span class="flex items-center gap-2 text-xs">
                     @if ($c->needs_person)<span class="badge-danger">needs a person</span>@endif

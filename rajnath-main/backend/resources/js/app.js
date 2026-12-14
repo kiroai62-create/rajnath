@@ -216,7 +216,8 @@ Alpine.data('razorpayCheckout', () => ({
     },
     async pay() {
         if (this.busy) { return; }
-        const d = this.$el.dataset;
+        // Read the card's data (this.$el is the clicked button inside a method).
+        const d = this.$root.dataset;
         if (!d.key || !d.order) { this.error = 'Online payment is not ready for this order. Please refresh the page or contact us.'; return; }
         this.busy = true; this.error = '';
         if (!(await this.ready())) { this.busy = false; this.error = 'The payment window could not load. Check your connection (or turn off an ad blocker) and try again.'; return; }

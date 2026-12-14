@@ -56,7 +56,7 @@ class Checkout
             $snapshot['delivery_minor'] = $fee;
             $amount += $fee;
         }
-        $snapshot['payment_plan'] = app(PaymentPlan::class)->forOffering($o);
+        $snapshot['payment_plan'] = app(PaymentPlan::class)->forOffering($o, $variant);
 
         return $this->start($user, 'service', $amount, $snapshot, $useWallet, $idempotencyKey, $couponCode);
     }
@@ -159,13 +159,8 @@ class Checkout
 
             return ['order' => DB::table('orders')->find($order->id), 'razorpay' => null];
         }
-        $rzpOrder = $this->rzp->createOrder((int) $order->payable_minor, $order->ref, ['order_ref' => $order->ref]);
-        DB::table('payments')->insert([
-            'ref' => (string) Str::ulid(), 'order_id' => $order->id, 'provider_order_id' => $rzpOrder['id'],
-            'amount_minor' => $order->payable_minor, 'status' => 'created', 'created_at' => now(), 'updated_at' => now(),
-        ]);
+        $this->ensureGatewayOrder($order, throw: true);
         $this->audit->record('order.created', null, ['order' => $order->ref, 'kind' => $kind, 'amount' => $amount], $user);
-        $this->bookedNotice($order, json_decode($order->snapshot, true) ?: []);
 
         return $this->checkoutPayload($order);
     }
@@ -198,20 +193,36 @@ class Checkout
         return $this->start($user, 'service', $due, $balanceSnap, $useWallet, 'balance:'.$parent->ref.':'.Str::random(10));
     }
 
-    /** Email/app notice when a booking is created (before payment), so every booking is confirmed in writing. */
-    private function bookedNotice(object $order, array $snap): void
+    /**
+     * Every detail of a paid booking for the confirmation (email, app and WhatsApp): service, option, date and time,
+     * mode, amount paid, balance, order number and what happens next.
+     */
+    public static function bookingDetails(object $order, array $snap): string
     {
-        if ($order->kind !== 'service' || isset($snap['balance_of'])) {
-            return;
+        $m = fn (int $v) => '₹'.number_format($v / 100, 2);
+        $lines = ['Service: '.($snap['offering']['title'] ?? 'Service'), 'Option: '.($snap['variant']['name'] ?? '')];
+        $b = isset($snap['booking_ref']) ? DB::table('bookings')->where('ref', $snap['booking_ref'])->first() : null;
+        if ($b) {
+            $lines[] = 'Date and time: '.Slots::when($b);
+            $lines[] = 'Mode: '.(\App\Models\OfferingVariant::MODES[$b->mode] ?? ucfirst((string) $b->mode));
+            if (! empty($snap['variant']['duration_min'])) {
+                $lines[] = 'Duration: '.$snap['variant']['duration_min'].' minutes';
+            }
+            if ($b->practitioner_id && ($name = DB::table('practitioners')->where('id', $b->practitioner_id)->value('display_name'))) {
+                $lines[] = 'Astrologer: '.$name;
+            }
         }
         $plan = $snap['payment_plan'] ?? ['type' => 'full'];
-        $due = '₹'.number_format($order->subtotal_minor / 100, 2);
-        $body = 'Thank you for booking '.self::label($order->kind, $snap).'. '
-            .(($plan['type'] ?? '') === 'advance'
-                ? "Pay the {$plan['percent']}% advance of $due to confirm. The balance of ₹".number_format(($plan['balance_minor'] ?? 0) / 100, 2).' is paid after the work is ready.'
-                : "Pay $due to confirm your booking.")
-            .' Order '.$order->ref.'.';
-        rescue(fn () => app(Notifier::class)->send((int) $order->user_id, 'order', 'Booking received', $body, $order->ref, route('checkout.show', $order->ref)), null, true);
+        $lines[] = 'Paid: '.$m((int) $order->subtotal_minor).((int) $order->wallet_applied_minor > 0 ? ' (wallet '.$m((int) $order->wallet_applied_minor).')' : '');
+        if (($plan['type'] ?? '') === 'advance') {
+            $lines[] = 'Full price: '.$m((int) ($plan['full_minor'] ?? 0)).' · balance '.$m((int) ($plan['balance_minor'] ?? 0)).' after the work is ready';
+        }
+        if (! empty($snap['coupon']['code'])) {
+            $lines[] = 'Coupon: '.$snap['coupon']['code'];
+        }
+        $lines[] = 'Order: '.$order->ref;
+
+        return implode("\n", array_filter($lines, fn ($l) => trim((string) $l) !== '' && ! str_ends_with((string) $l, ': ')));
     }
 
     public static function label(string $kind, array $snap): string
@@ -229,11 +240,47 @@ class Checkout
         };
     }
 
+    /**
+     * The Razorpay order for an unpaid order. Created now when it is missing (for example when Razorpay did not
+     * answer while the booking was made), so the customer can always pay from the checkout page.
+     */
+    public function ensureGatewayOrder(object $order, bool $throw = false): ?object
+    {
+        if ($order->status !== 'pending_payment' || (int) $order->payable_minor <= 0) {
+            return null;
+        }
+        $p = DB::table('payments')->where('order_id', $order->id)->whereIn('status', ['created', 'failed'])
+            ->where('amount_minor', (int) $order->payable_minor)->orderByDesc('id')->first();
+        if ($p) {
+            return $p;
+        }
+        if (DB::table('payments')->where('order_id', $order->id)->whereIn('status', ['authorized', 'ambiguous', 'captured'])->exists()) {
+            return null;   // a payment is already being confirmed: never open a second one (no double charge)
+        }
+        try {
+            $rzpOrder = $this->rzp->createOrder((int) $order->payable_minor, $order->ref, ['order_ref' => $order->ref]);
+        } catch (\RuntimeException $e) {
+            if ($throw) {
+                throw $e;
+            }
+            report($e);
+
+            return null;
+        }
+        DB::table('payments')->insert([
+            'ref' => (string) Str::ulid(), 'order_id' => $order->id, 'provider_order_id' => $rzpOrder['id'],
+            'amount_minor' => $order->payable_minor, 'status' => 'created', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return DB::table('payments')->where('provider_order_id', $rzpOrder['id'])->first();
+    }
+
     public function checkoutPayload(object $order): array
     {
-        $p = DB::table('payments')->where('order_id', $order->id)->orderByDesc('id')->first();
+        $p = $order->status === 'pending_payment' ? $this->ensureGatewayOrder($order) : null;
+        $key = $this->rzp->keyId();
 
-        return ['order' => $order, 'razorpay' => $p && $order->status === 'pending_payment' ? ['key' => $this->rzp->keyId(), 'order_id' => $p->provider_order_id, 'amount' => (int) $p->amount_minor, 'currency' => 'INR'] : null];
+        return ['order' => $order, 'razorpay' => $p && $key ? ['key' => $key, 'order_id' => $p->provider_order_id, 'amount' => (int) $p->amount_minor, 'currency' => 'INR'] : null];
     }
 
     /** Apply a captured payment once. Returns a short result string. */
@@ -386,8 +433,10 @@ class Checkout
         $plan = $snap['payment_plan'] ?? [];
         $balance = ($plan['type'] ?? '') === 'advance' && ($plan['balance_minor'] ?? 0) > 0
             ? ' Balance of ₹'.number_format($plan['balance_minor'] / 100, 2).' is paid after the work is ready.' : '';
-        app(Notifier::class)->send((int) $order->user_id, 'order', 'Payment received',
-            'We received ₹'.number_format($order->subtotal_minor / 100, 2).' for '.self::label($order->kind, $snap).'.'.$step.$balance, $order->ref, route('account.receipt', $order->ref));
+        $title = $order->kind === 'service' ? 'Booking confirmed' : 'Payment received';
+        app(Notifier::class)->send((int) $order->user_id, 'order', $title,
+            ($order->kind === 'service' ? "Thank you, your booking is confirmed.\n".self::bookingDetails($order, $snap)."\n" : 'We received ₹'.number_format($order->subtotal_minor / 100, 2).' for '.self::label($order->kind, $snap).'.')
+            .$step.($order->kind === 'service' ? '' : $balance), $order->ref, route('account.receipt', $order->ref));
     }
 
     /** The customer's next step for a paid order, used by the web receipt, the app and notices. */
@@ -419,9 +468,10 @@ class Checkout
             ->update(['status' => 'failed', 'provider_payment_id' => DB::raw('COALESCE(provider_payment_id, '.DB::getPdo()->quote((string) $paymentId).')'), 'error' => mb_substr($error, 0, 300), 'updated_at' => now()]);
     }
 
-    public function cancel(object $order): void
+    /** @param string $reason customer | expired (time slot released automatically) | staff */
+    public function cancel(object $order, string $reason = 'customer'): void
     {
-        $n = DB::table('orders')->where('id', $order->id)->where('status', 'pending_payment')->update(['status' => 'cancelled', 'updated_at' => now()]);
+        $n = DB::table('orders')->where('id', $order->id)->where('status', 'pending_payment')->update(['status' => 'cancelled', 'cancel_reason' => mb_substr($reason, 0, 12), 'updated_at' => now()]);
         if ($n && $order->kind === 'product') {
             app(Store::class)->release($order->id);
         }

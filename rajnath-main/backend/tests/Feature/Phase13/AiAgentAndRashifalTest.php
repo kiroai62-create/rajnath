@@ -78,10 +78,9 @@ class AiAgentAndRashifalTest extends TestCase
     {
         $this->seed(CatalogueSeeder::class);
         $this->replies = [['role' => 'assistant', 'content' => 'Please sign in first.']];
-        $this->postJson('/assistant/chat', ['message' => 'Book a puja'])->assertOk();
-        $names = array_column(array_column($this->requests[0]['tools'], 'function'), 'name');
-        $this->assertContains('search_services', $names);
-        $this->assertNotContains('start_order', $names);
+        // No guest mode: visitors must sign in with an OTP before chatting (so they never reach booking tools).
+        $this->postJson('/assistant/chat', ['message' => 'Book a puja'])->assertUnauthorized()->assertJsonPath('error.code', 'sign_in_required');
+        $this->assertSame([], $this->requests);
         $this->assertSame(0, DB::table('orders')->count());
     }
 

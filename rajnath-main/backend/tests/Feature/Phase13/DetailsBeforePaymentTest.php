@@ -138,8 +138,9 @@ class DetailsBeforePaymentTest extends TestCase
 
             return Http::response(['choices' => [['message' => ['role' => 'assistant', 'content' => 'Namaste']]]]);
         }]);
-        $this->postJson('/api/v1/assistant/chat', ['message' => 'Puja ka price?'])->assertOk()->assertJsonPath('reply', 'Namaste');
-        $this->assertNotContains('start_order', array_column(array_column($sent[0]['tools'], 'function'), 'name'));
+        // Visitors must sign in first (no guest mode), so they never reach the ordering tools.
+        $this->postJson('/api/v1/assistant/chat', ['message' => 'Puja ka price?'])->assertUnauthorized();
+        $this->assertSame([], $sent);
         $u = $this->customer();
         $this->withToken($u->createToken('app', ['customer'])->plainTextToken)->postJson('/api/v1/assistant/chat', ['message' => 'Book karo'])->assertOk();
         $this->assertContains('start_order', array_column(array_column($sent[1]['tools'], 'function'), 'name'));

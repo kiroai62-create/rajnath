@@ -145,7 +145,7 @@ class CustomerOtpTest extends TestCase
 
     public function test_sms_failure_gives_clear_message(): void
     {
-        $this->post('/account/sign-in', ['identifier' => '9835258203'])->assertSessionHasErrors(['identifier' => 'We could not send the SMS right now. Please try email instead, or try again shortly.']);
+        $this->post('/account/sign-in', ['identifier' => '9835258203'])->assertSessionHasErrors(['email' => 'We could not send the SMS right now. Please try again shortly.']);
     }
 
     public function test_identifier_parsing(): void

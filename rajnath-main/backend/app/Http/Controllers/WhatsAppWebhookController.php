@@ -55,7 +55,8 @@ class WhatsAppWebhookController extends Controller
             return response()->json(['error' => 'unauthorised'], 401);
         }
         $d = $request->validate([
-            'event' => ['required', 'in:message,status'], 'from' => ['required_if:event,message', 'nullable', 'string', 'max:80'],
+            'event' => ['required', 'in:message,status'], 'from' => ['nullable', 'string', 'max:80'],
+            'jid' => ['nullable', 'string', 'max:60', 'regex:/^[0-9]{5,25}@(lid|s\.whatsapp\.net)$/'],
             'name' => ['nullable', 'string', 'max:120'], 'id' => ['nullable', 'string', 'max:128'], 'text' => ['nullable', 'string', 'max:6000'],
             'state' => ['nullable', 'string', 'max:20'],
         ]);
@@ -65,20 +66,23 @@ class WhatsAppWebhookController extends Controller
             return response()->json(['ok' => true]);
         }
         if ($this->cfg->mode() === 'web') {
-            $this->store('web', (string) $d['from'], $d['name'] ?? null, (string) ($d['id'] ?? ''), (string) ($d['text'] ?? ''));
+            $this->store('web', (string) ($d['from'] ?? ''), $d['name'] ?? null, (string) ($d['id'] ?? ''), (string) ($d['text'] ?? ''), $d['jid'] ?? null);
         }
 
         return response()->json(['ok' => true]);
     }
 
-    private function store(string $provider, string $from, ?string $name, string $id, string $text): void
+    private function store(string $provider, string $from, ?string $name, string $id, string $text, ?string $jid = null): void
     {
-        $e164 = WhatsAppConfig::e164($from);
-        if (! $e164 || trim($text) === '') {
+        $e164 = $from !== '' ? WhatsAppConfig::e164($from) : null;
+        if ((! $e164 && ! $jid) || trim($text) === '') {
             return;
         }
         // A very chatty number (or a loop between two bots) is not answered more than 30 times in 10 minutes.
-        $contact = $this->inbox->contact($e164, $name);
+        $contact = $jid && str_ends_with($jid, '@lid') ? $this->inbox->contactByJid($jid, $e164, $name) : ($e164 ? $this->inbox->contact($e164, $name) : null);
+        if (! $contact) {
+            return;
+        }
         $recent = DB::table('whatsapp_messages')->where('contact_id', $contact->id)->where('direction', 'in')->where('created_at', '>=', now()->subMinutes(10))->count();
         $msgId = $this->inbox->recordInbound($provider, $contact, $id, $text);
         if ($msgId && $recent < 30) {

@@ -61,20 +61,20 @@ class RouteAuditTest extends TestCase
                 continue;
             }
             $excluded = in_array(ValidateCsrfToken::class, $r->excludedMiddleware(), true);
-            $this->assertSame(in_array($r->uri(), ['webhooks/razorpay', 'webhooks/razorpayx', 'webhooks/courier-tracking'], true), $excluded, $r->uri());
+            $this->assertSame(in_array($r->uri(), ['webhooks/razorpay', 'webhooks/razorpayx', 'webhooks/courier-tracking', 'webhooks/whatsapp/cloud', 'webhooks/whatsapp/web'], true), $excluded, $r->uri());
         }
     }
 
     public function test_api_customer_routes_require_token_and_ability(): void
     {
-        $open = ['api/v1/meta', 'api/v1/auth/otp/start', 'api/v1/auth/otp/resend', 'api/v1/auth/otp/verify', 'api/v1/catalogue/families', 'api/v1/catalogue/offerings',
-            'api/v1/catalogue/offerings/{slug}', 'api/v1/places', 'api/v1/profile', 'api/v1/gallery', 'api/v1/gallery/{slug}', 'api/v1/reviews', 'api/v1/blog', 'api/v1/blog/{slug}', 'api/v1/tools', 'api/v1/tools/{slug}', 'api/v1/panchang', 'api/v1/enquiries',
+        $open = ['api/v1/meta', 'api/v1/auth/options', 'api/v1/auth/otp/start', 'api/v1/auth/otp/resend', 'api/v1/auth/otp/verify', 'api/v1/catalogue/families', 'api/v1/catalogue/offerings',
+            'api/v1/catalogue/offerings/{slug}', 'api/v1/places', 'api/v1/profile', 'api/v1/gallery', 'api/v1/gallery/{slug}', 'api/v1/reviews', 'api/v1/blog', 'api/v1/blog/{slug}', 'api/v1/tools', 'api/v1/tools/{slug}', 'api/v1/panchang',
             'api/v1/store/products', 'api/v1/store/products/{slug}', 'api/v1/practitioners', 'api/v1/horoscopes', 'api/v1/horoscopes/types',
             'api/v1/gochar', 'api/v1/gochar/{planet}', 'api/v1/muhurat', 'api/v1/muhurat/{event}', 'api/v1/festivals',
             'api/v1/calendar', 'api/v1/rashi/{sign}', 'api/v1/navagraha', 'api/v1/faq', 'api/v1/site',
-            'api/v1/assistant/chat', // the assistant checks an optional customer token itself
+            'api/v1/assistant/chat', // the assistant checks the customer token itself (401 without one)
             'api/v1/analytics/events', // anonymous app screen views (throttled)
-            'api/v1/app-strings', 'api/v1/puja-requests/form', 'api/v1/puja-requests']; // app text; puja request form (POST throttled)
+            'api/v1/app-strings', 'api/v1/puja-requests/form']; // app text; puja request form
         foreach (Route::getRoutes() as $r) {
             if (! str_starts_with($r->uri(), 'api/') || in_array($r->uri(), $open, true)) {
                 continue;

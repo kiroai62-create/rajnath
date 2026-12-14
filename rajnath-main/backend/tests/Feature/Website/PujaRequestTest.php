@@ -48,14 +48,18 @@ class PujaRequestTest extends TestCase
         $this->assertStringNotContainsString('/services/rudrabhishek', $this->get('/sitemap.xml')->getContent());
         $this->getJson('/api/v1/catalogue/offerings/rudrabhishek')->assertNotFound();
 
-        $this->get(route('puja-request.create', ['puja' => 'Rudrabhishek']))->assertOk()
+        // Visitors are asked to sign in with an OTP; signed-in customers get the form.
+        $this->get(route('puja-request.create', ['puja' => 'Rudrabhishek']))->assertOk()->assertSee('Sign in with OTP');
+        $this->actingAs(User::factory()->create())->get(route('puja-request.create', ['puja' => 'Rudrabhishek']))->assertOk()
             ->assertSee('Tell us the puja you need')->assertSee('<option value="Rudrabhishek" selected>', false);
     }
 
     public function test_visitor_sends_a_request_and_staff_fix_the_date(): void
     {
         $this->syncRbac();
-        $this->post(route('puja-request.store'), $this->valid())->assertRedirect();
+        $this->post(route('puja-request.store'), $this->valid())->assertRedirect(route('account.sign-in'));
+        $this->assertSame(0, PujaRequest::count(), 'no guest requests');
+        $this->actingAs(User::factory()->create())->post(route('puja-request.store'), $this->valid())->assertRedirect();
         $r = PujaRequest::firstOrFail();
         $this->assertSame('+919876543210', $r->phone_e164);
         $this->assertSame('Rudrabhishek', $r->puja_type);
@@ -98,6 +102,7 @@ class PujaRequestTest extends TestCase
     {
         $this->withoutMiddleware(ThrottleRequests::class);   // many posts from one IP in one test
         $this->syncRbac();
+        $this->actingAs(User::factory()->create());
         $this->post(route('puja-request.store'), $this->valid(['phone' => '123']))->assertSessionHasErrors('phone');
         $this->post(route('puja-request.store'), $this->valid(['mode' => 'home', 'address' => '']))->assertSessionHasErrors('address');
         $this->post(route('puja-request.store'), $this->valid(['puja_type' => 'Not in the list']))->assertSessionHasErrors('puja_type');

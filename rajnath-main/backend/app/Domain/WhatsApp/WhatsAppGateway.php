@@ -25,11 +25,21 @@ class WhatsAppGateway
      */
     public function send(string $e164, string $text, string $author = 'system', bool $businessInitiated = false, string $purpose = 'whatsapp', int $delayMs = 0): bool
     {
-        $mode = $this->cfg->mode();
-        if ($mode === 'off' || ! $this->cfg->available() || ! WhatsAppConfig::e164($e164)) {
+        if (! WhatsAppConfig::e164($e164)) {
             return false;
         }
-        $contact = $this->inbox->contact($e164);
+
+        return $this->sendToContact($this->inbox->contact($e164), $text, $author, $businessInitiated, $purpose, $delayMs);
+    }
+
+    /** Sends to a chat (by number, or by its hidden-number chat id on WhatsApp Web). */
+    public function sendToContact(object $contact, string $text, string $author = 'system', bool $businessInitiated = false, string $purpose = 'whatsapp', int $delayMs = 0): bool
+    {
+        $mode = $this->cfg->mode();
+        $e164 = $contact->phone_e164 ? (string) $contact->phone_e164 : null;
+        if ($mode === 'off' || ! $this->cfg->available() || (! $e164 && ! ($mode === 'web' && $contact->wa_jid))) {
+            return false;
+        }
         $text = trim($text);
         $started = hrtime(true);
         try {
@@ -44,16 +54,16 @@ class WhatsAppGateway
                     ? $api->sendTemplate($e164, $template, (string) $this->cfg->get('whatsapp.cloud.template_language', 'en'), $text)
                     : $api->sendText($e164, $text);
             } else {
-                $id = app(WebSidecar::class)->sendText($e164, $text, $delayMs);
+                $id = app(WebSidecar::class)->sendText($e164, $text, $delayMs, $contact->wa_jid ?: null);
             }
             $this->inbox->recordOutbound($mode, $contact, $id ?: null, $text, $author);
-            $this->log->record('whatsapp', $mode, $purpose, $e164, true, $id ?: null, null, $started);
+            $this->log->record('whatsapp', $mode, $purpose, $e164 ?? (string) $contact->wa_jid, true, $id ?: null, null, $started);
 
             return true;
         } catch (Throwable $e) {
             report($e);
             $this->inbox->recordOutbound($mode, $contact, null, $text, $author, 'failed', $e->getMessage());
-            $this->log->record('whatsapp', $mode, $purpose, $e164, false, null, mb_substr($e->getMessage(), 0, 200), $started);
+            $this->log->record('whatsapp', $mode, $purpose, $e164 ?? (string) $contact->wa_jid, false, null, mb_substr($e->getMessage(), 0, 200), $started);
 
             return false;
         }

@@ -58,8 +58,16 @@ jobs:
           cp .env.example .env
           php artisan key:generate --force
 
+      - name: Chromium for PDF tests
+        run: |
+          B=$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)
+          echo "PDF_CHROME_BINARY=$B" >> "$GITHUB_ENV"
+
       - name: Run tests
-        run: php artisan test --compact 2>&1 | tee /tmp/phpunit.txt
+        shell: bash
+        run: |
+          set -o pipefail
+          php artisan test --compact 2>&1 | tee /tmp/phpunit.txt
 
       - uses: actions/upload-artifact@v4
         if: always()

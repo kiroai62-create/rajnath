@@ -49,6 +49,32 @@ class ReportDrafter
         $period = $days > 0 ? 'The predictions must cover exactly the period '.$start->format('d M Y').' to '.$start->addDays($days)->format('d M Y')." ($days days). Divide timed sections by month (or by quarter for periods longer than 18 months) inside that period only." : 'Give timing for the next 12 months where a section needs timing.';
         $sky = $days > 0 ? rescue(fn () => app(RashifalWriter::class)->sky($start, $start->addDays(min($days, 730))), '', false) : '';
 
+        // Written three sections at a time: free models limit how long one answer may be, and a cut-off answer
+        // would lose every section. Each part sees the same chart, period and question.
+        $sections = [];
+        $provider = $model = '';
+        foreach (array_chunk($defs, 3, true) as $part) {
+            [$provider, $model, $got] = $this->draftPart($title, $part, $chart, $subjects, $lang, $period, $sky, $job);
+            $sections += $got;
+        }
+        $sections = array_replace(array_fill_keys(array_keys($defs), ''), $sections);
+        if (count(array_filter($sections, fn ($t) => mb_strlen($t) >= 60)) < min(2, count($defs))) {
+            throw new RuntimeException($this->ai->label($provider).' returned an unusable draft.');
+        }
+        DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update([
+            'sections' => json_encode($sections, JSON_UNESCAPED_UNICODE), 'ai_drafted_at' => now(), 'ai_provider' => mb_substr($provider.' · '.$model, 0, 60), 'ai_error' => null, 'updated_at' => now(),
+        ]);
+        $this->audit->record('report.ai_drafted', null, ['job' => $job->ref, 'provider' => $provider], null, 'system');
+
+        return $sections;
+    }
+
+    /**
+     * @param  array<string, string>  $defs  the sections of this part
+     * @return array{0: string, 1: string, 2: array<string, string>}
+     */
+    private function draftPart(string $title, array $defs, array $chart, array $subjects, string $lang, string $period, string $sky, object $job): array
+    {
         $system = 'You are the senior writer for Acharya Dr. Rajnath Jha, a Vedic astrologer in Patna. Write a personalised '.$title.' report from the exact chart data given. '
             .'Use classical Parashari Jyotish (sidereal, Lahiri ayanamsha, whole-sign houses, Vimshottari dasha). Refer to real placements from the data (houses, signs, nakshatras, dasha dates); never invent positions. '
             .'Be specific, balanced and kind: no fear, no guarantees, no medical, legal or financial instructions; remedies are traditional (mantra, daan, puja, fasting, gemstone only as "consult before wearing"). '
@@ -60,22 +86,19 @@ class ReportDrafter
             ."\n\n".$this->chartText($chart, $subjects)
             .($sky ? "\n\nPlanetary transits during the period (Lahiri, IST):\n".mb_substr($sky, 0, 3500) : '');
 
-        [$provider, $model, $text] = $this->ai->withPurpose('report')->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], 9000);
-        $json = RashifalWriter::extractJson($text);
-        $sections = [];
+        $json = [];
+        $provider = $model = '';
+        for ($try = 0; $try < 2 && $json === []; $try++) {
+            [$provider, $model, $text] = $this->ai->withPurpose('report')->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], 5000);
+            $json = RashifalWriter::extractJson($text);
+        }
+        $out = [];
         foreach ($defs as $k => $_) {
             $v = $json[$k] ?? null;
-            $sections[$k] = is_string($v) ? trim(preg_replace('/^#+\s*/m', '', $v)) : '';
+            $out[$k] = is_string($v) ? trim(preg_replace('/^#+\s*/m', '', $v)) : '';
         }
-        if (count(array_filter($sections, fn ($t) => mb_strlen($t) >= 60)) < min(2, count($defs))) {
-            throw new RuntimeException($this->ai->label($provider).' returned an unusable draft.');
-        }
-        DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update([
-            'sections' => json_encode($sections, JSON_UNESCAPED_UNICODE), 'ai_drafted_at' => now(), 'ai_provider' => mb_substr($provider.' · '.$model, 0, 60), 'ai_error' => null, 'updated_at' => now(),
-        ]);
-        $this->audit->record('report.ai_drafted', null, ['job' => $job->ref, 'provider' => $provider], null, 'system');
 
-        return $sections;
+        return [$provider, $model, $out];
     }
 
     /** Drafts and alerts the team; failures are recorded on the job so staff can retry or write by hand. */

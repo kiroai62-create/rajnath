@@ -51,6 +51,10 @@ services:
       - caddy_config:/config
     depends_on: [app]
     extra_hosts: ["host.docker.internal:host-gateway"]   # reaches LiveKit on the host network
+    networks:
+      default:
+        # The WhatsApp service calls https://<domain>/webhooks/… and reaches this container directly.
+        aliases: ["${DOMAIN}"]
 
   # In-app audio/video calls. Host networking so WebRTC media (UDP 7882, TCP 7881) is reachable
   # directly; signalling (7880) is proxied by Caddy at rtc.<domain>. Open 7881/tcp and 7882/udp.

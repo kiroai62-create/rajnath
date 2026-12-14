@@ -21,6 +21,19 @@
             <ul class="mt-2 space-y-1">@forelse ($refunds as $r)<li>{{ \App\Support\Money::format((int) $r->amount_minor) }} to {{ $r->destination }} · {{ $r->status }} · {{ $r->reason }}</li>@empty<li class="text-ink-600">None</li>@endforelse</ul>
             <details class="mt-6"><summary class="cursor-pointer text-ink-600">Purchase snapshot</summary><pre class="mt-2 overflow-x-auto rounded-xl bg-ivory-100 p-3 text-xs">{{ json_encode($snap, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre></details>
         </section>
+        <div class="space-y-6">
+        @can('bookings.manage')
+        @if ($o->kind === 'service' && in_array($o->status, ['paid', 'partially_refunded']) && ! \Illuminate\Support\Facades\DB::table('bookings')->where('order_id', $o->id)->exists())
+        <form method="POST" action="{{ route('admin.finance.appointment', $o->ref) }}" class="card h-fit space-y-4 p-5">
+            @csrf <h2 class="text-lg">{{ $o->appointment_at ? 'Change date & time' : 'Confirm date & time' }}</h2>
+            @if ($o->appointment_at)<p class="text-sm">Confirmed: <strong>{{ \Illuminate\Support\Carbon::parse($o->appointment_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A') }} IST</strong></p>@endif
+            <x-field name="at" label="Date and time (IST)" type="datetime-local" :value="$o->appointment_at ? \Illuminate\Support\Carbon::parse($o->appointment_at, 'UTC')->tz('Asia/Kolkata')->format('Y-m-d\TH:i') : null" required />
+            <x-field name="note" label="Note for the customer (optional)" :value="$o->appointment_note" />
+            <p class="text-xs text-ink-600">The customer gets the full booking details by app, email and WhatsApp.</p>
+            <button class="btn-primary w-full">Save and notify</button>
+        </form>
+        @endif
+        @endcan
         @can('refunds.request')
         @if (in_array($o->status, ['paid', 'partially_refunded']))
         <form method="POST" action="{{ route('admin.finance.refund.request', $o->ref) }}" class="card h-fit space-y-4 p-5">
@@ -33,5 +46,6 @@
         </form>
         @endif
         @endcan
+        </div>
     </div>
 </x-layouts.admin>

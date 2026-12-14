@@ -77,12 +77,17 @@ function textOf(m) {
 }
 
 /** Phone number of the sender, also for the newer "LID" addressing. Groups, channels and status are ignored. */
-function senderPhone(key) {
+async function senderPhone(key) {
   const jid = key.remoteJid || '';
   if (jid.endsWith('@s.whatsapp.net')) return jid.split('@')[0].split(':')[0];
   if (jid.endsWith('@lid')) {
-    const alt = key.senderPn || key.remoteJidAlt || key.participantPn || '';
+    // Newer WhatsApp hides the number behind a "LID"; the real number comes with the message or from the mapping.
+    const alt = key.senderPn || key.remoteJidAlt || key.participantPn || key.participantAlt || '';
     if (alt.endsWith('@s.whatsapp.net')) return alt.split('@')[0].split(':')[0];
+    try {
+      const pn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(jid);
+      if (pn && String(pn).includes('@s.whatsapp.net')) return String(pn).split('@')[0].split(':')[0];
+    } catch { /* mapping not known yet */ }
   }
   return null;
 }
@@ -119,17 +124,18 @@ async function start() {
       reconnectTimer = setTimeout(() => start().catch((e) => logger.error(e)), loggedOut || code === DisconnectReason.restartRequired ? 1000 : 5000);
     }
   });
-  sock.ev.on('messages.upsert', ({ messages, type }) => {
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
     for (const m of messages) {
       const jid = m.key.remoteJid || '';
       // Only one-to-one chats: groups, channels, broadcasts and status updates are ignored.
       if (!m.message || m.key.fromMe || jid.endsWith('@g.us') || jid.endsWith('@newsletter') || jid.endsWith('@broadcast')) continue;
-      const from = senderPhone(m.key);
+      const from = await senderPhone(m.key);
       const text = textOf(m).slice(0, 6000);
-      if (!from || !text) continue;
+      if (!text) continue;
       sock.readMessages([m.key]).catch(() => {});   // blue ticks, like a person reading
-      notifyLaravel({ event: 'message', from, name: (m.pushName || '').slice(0, 120), id: m.key.id, text });
+      // jid: the exact chat to answer (also when the number is hidden behind a LID).
+      notifyLaravel({ event: 'message', from: from || null, jid, name: (m.pushName || '').slice(0, 120), id: m.key.id, text });
     }
   });
 }
@@ -138,16 +144,21 @@ async function start() {
 const chats = new Map();
 let lastSendAt = 0;
 
-function send(to, text, delayMs = 0, typing = true) {
-  const digits = String(to).replace(/\D/g, '');
-  const prev = chats.get(digits) || Promise.resolve();
+function send(to, text, delayMs = 0, typing = true, chatJid = null) {
+  const direct = typeof chatJid === 'string' && /^[0-9]{5,25}@(lid|s\.whatsapp\.net)$/.test(chatJid) ? chatJid : null;
+  const digits = String(to || '').replace(/\D/g, '');
+  const queueKey = direct || digits;
+  const prev = chats.get(queueKey) || Promise.resolve();
   const run = prev.then(async () => {
     if (state !== 'open' || !sock) throw new Error('WhatsApp is not connected');
-    if (!/^[1-9]\d{7,14}$/.test(digits)) throw new Error('Invalid number');
-    const jid = `${digits}@s.whatsapp.net`;
-    const [found] = await sock.onWhatsApp(jid);
-    if (!found?.exists) throw new Error('This number is not on WhatsApp');
-    const target = found.jid || jid;
+    let target = direct;
+    if (!target) {
+      if (!/^[1-9]\d{7,14}$/.test(digits)) throw new Error('Invalid number');
+      const jid = `${digits}@s.whatsapp.net`;
+      const [found] = await sock.onWhatsApp(jid);
+      if (!found?.exists) throw new Error('This number is not on WhatsApp');
+      target = found.jid || jid;
+    }
     const wait = Math.max(0, Math.min(MAX_DELAY_MS, Number(delayMs) || 0));
     if (typing) await sock.sendPresenceUpdate('composing', target).catch(() => {});
     await sleep(wait || (typing ? 600 : 0));
@@ -158,8 +169,8 @@ function send(to, text, delayMs = 0, typing = true) {
     lastSendAt = Date.now();
     return r?.key?.id || '';
   });
-  const tail = run.catch(() => {}).finally(() => { if (chats.get(digits) === tail) chats.delete(digits); });
-  chats.set(digits, tail);
+  const tail = run.catch(() => {}).finally(() => { if (chats.get(queueKey) === tail) chats.delete(queueKey); });
+  chats.set(queueKey, tail);
   return run;
 }
 
@@ -183,8 +194,8 @@ http.createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/status') return json(res, 200, { state, qr: qrDataUrl, me });
     if (req.method === 'POST' && req.url === '/send') {
       const b = await readBody(req);
-      if (!b.to || !b.text) return json(res, 422, { error: 'to and text are required' });
-      return json(res, 200, { id: await send(b.to, b.text, b.delay_ms, b.typing !== false) });
+      if ((!b.to && !b.jid) || !b.text) return json(res, 422, { error: 'to (or jid) and text are required' });
+      return json(res, 200, { id: await send(b.to, b.text, b.delay_ms, b.typing !== false, b.jid) });
     }
     if (req.method === 'POST' && req.url === '/logout') {
       try { await sock?.logout(); } catch { /* already gone */ }

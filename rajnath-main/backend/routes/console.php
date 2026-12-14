@@ -7,6 +7,7 @@ use App\Domain\Booking\Slots;
 use App\Domain\Content\GocharRashifal;
 use App\Domain\Content\RashifalWriter;
 use App\Domain\Palmistry\PalmReadings;
+use App\Domain\Payments\PaymentReminders;
 use App\Domain\Payments\Reconciler;
 use App\Domain\Payments\ServiceDetails;
 use App\Domain\Practitioners\Payouts;
@@ -40,7 +41,8 @@ Schedule::call(fn () => app(Shiprocket::class)->sync())->hourly()->name('courier
 Schedule::call(fn () => app(RazorpayX::class)->sync())->everyFifteenMinutes()->name('razorpayx-payouts')->withoutOverlapping();
 
 // WhatsApp follow-ups: unpaid bookings (30–90 min old) and paid reports still waiting for birth details.
-Schedule::call(fn () => app(FollowUps::class)->unpaidBookings())->everyTenMinutes()->name('whatsapp-unpaid')->withoutOverlapping();
+// Bookings left before paying: reminders after 2 and 5 hours (app, email, WhatsApp).
+Schedule::call(fn () => app(PaymentReminders::class)->run())->everyTenMinutes()->name('payment-reminders')->withoutOverlapping();
 Schedule::call(fn () => app(FollowUps::class)->reportDetailsMissing())->hourlyAt(25)->name('whatsapp-report-details')->withoutOverlapping();
 
 // AI Rashifal: keeps the current (and next) day, week, month and year written from the real transits.

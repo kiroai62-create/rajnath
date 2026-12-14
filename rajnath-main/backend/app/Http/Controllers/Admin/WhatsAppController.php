@@ -165,7 +165,7 @@ class WhatsAppController extends Controller
             'c' => $c, 'user' => $c->user_id ? DB::table('users')->find($c->user_id) : null,
             'messages' => DB::table('whatsapp_messages')->where('contact_id', $id)->orderByDesc('id')->limit(200)->get()->reverse(),
             'pending' => $c->pending ? json_decode($c->pending, true) : null, 'collected' => $c->collected ? json_decode($c->collected, true) : [],
-            'enquiries' => DB::table('enquiries')->where('phone_e164', $c->phone_e164)->orderByDesc('id')->limit(10)->get(['ref', 'name', 'status', 'created_at']),
+            'enquiries' => DB::table('enquiries')->where('phone_e164', $c->phone_e164 ?? '-')->orderByDesc('id')->limit(10)->get(['ref', 'name', 'status', 'created_at']),
             'available' => $this->cfg->available(),
         ]);
     }
@@ -176,7 +176,7 @@ class WhatsAppController extends Controller
         $c = DB::table('whatsapp_contacts')->find($id);
         abort_unless($c, 404);
         $text = trim($request->validate(['text' => ['required', 'string', 'max:3000']])['text']);
-        $ok = $gateway->send($c->phone_e164, $text, 'staff:'.$request->user()->id, false, 'staff_reply');
+        $ok = $gateway->sendToContact($c, $text, 'staff:'.$request->user()->id, false, 'staff_reply');
         DB::table('whatsapp_contacts')->where('id', $id)->update(['needs_person' => false, 'updated_at' => now()]);
 
         return $ok ? back()->with('status', 'Sent.') : back()->withErrors(['text' => 'Not sent: WhatsApp is not connected (or, on the Cloud API, the 24-hour reply window has closed).']);

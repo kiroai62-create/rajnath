@@ -158,7 +158,7 @@ class Phase9Test extends TestCase
         ]);
         $id = app(Notifier::class)->send($u, 'report', 'Your report is ready', 'Read it now.', 'REF123', 'https://example.test/r');
         $n = DB::table('user_notifications')->find($id);
-        $this->assertSame(['email' => 'sent', 'push' => 'sent:1'], json_decode($n->channels, true));
+        $this->assertSame(['email' => 'sent', 'push' => 'sent:1', 'whatsapp' => 'off'], json_decode($n->channels, true));
         $this->assertCount(2, $this->fcmSent);
         $this->assertSame(['kind' => 'report', 'ref' => 'REF123', 'link' => 'https://example.test/r', 'notification_id' => (string) $id], $this->fcmSent[0]['data']);
         $this->assertSame(1, DB::table('push_tokens')->count(), 'unregistered token deleted');
@@ -171,7 +171,10 @@ class Phase9Test extends TestCase
         $u->forceFill(['notification_prefs' => json_encode(['booking_reminders' => true, 'reports_ready' => false, 'payments' => true, 'offers' => false])])->save();
         $muted = app(Notifier::class)->send($u, 'report', 'Report', 'Ready');
         $kept = app(Notifier::class)->send($u, 'ticket', 'Reply', 'We replied');
-        $this->assertSame(['email' => 'muted', 'push' => 'muted'], json_decode(DB::table('user_notifications')->find($muted)->channels, true));
+        // Report, booking and payment emails always go out (written confirmation); push and WhatsApp follow the preference.
+        $this->assertSame(['push' => 'muted', 'whatsapp' => 'muted', 'email' => 'sent'], json_decode(DB::table('user_notifications')->find($muted)->channels, true));
+        $offer = app(Notifier::class)->send($u, 'offer', 'Diwali', 'Offer');
+        $this->assertSame(['email' => 'muted', 'push' => 'muted', 'whatsapp' => 'muted'], json_decode(DB::table('user_notifications')->find($offer)->channels, true));
         $this->assertSame('sent', json_decode(DB::table('user_notifications')->find($kept)->channels, true)['email']);
         $this->assertSame('not_configured', json_decode(DB::table('user_notifications')->find($kept)->channels, true)['push']);
     }
@@ -275,7 +278,9 @@ class Phase9Test extends TestCase
 
         // Conversation continues with history; another user cannot continue it
         $conv = $res->json('conversation');
+        // Groq just failed, so it rests and Gemini answers next (automatic rotation).
         $this->aiReplies['api.groq.com'] = $this->ok('Haan. [HANDOFF]');
+        $this->aiReplies['generativelanguage.googleapis.com'] = $this->ok('Haan. [HANDOFF]');
         $this->withToken($this->token($u))->postJson('/api/v1/assistant/chat', ['message' => 'Refund chahiye', 'conversation' => $conv])->assertJsonPath('handoff', true)->assertJsonPath('conversation', $conv)
             ->assertJsonPath('reply', 'Haan.');
         $this->assertCount(4, end($this->aiCalls)['body']['messages'], 'system + 2 history + new');
@@ -286,6 +291,8 @@ class Phase9Test extends TestCase
     public function test_assistant_crisis_reply_needs_no_ai_and_is_flagged(): void
     {
         // Works even when no provider is configured
+        $this->postJson('/assistant/chat', ['message' => 'hello'])->assertUnauthorized()->assertJsonPath('error.code', 'sign_in_required');
+        $this->actingAs($this->customer());
         $res = $this->postJson('/assistant/chat', ['message' => 'I want to die, nothing works'])->assertOk();
         $this->assertStringContainsString('14416', $res->json('reply'));
         $res->assertJsonPath('handoff', true);
@@ -296,6 +303,7 @@ class Phase9Test extends TestCase
     public function test_assistant_without_a_key_answers_from_the_website_and_alerts_admins(): void
     {
         $this->getJson('/api/v1/meta')->assertJsonPath('assistant.enabled', true)->assertJsonPath('assistant.live', false);
+        $this->actingAs($this->customer());
         $res = $this->postJson('/assistant/chat', ['message' => 'Office address and timings?'])->assertOk()->assertJsonPath('mode', 'site');
         $this->assertStringContainsString('Thursday closed', $res->json('reply'));
         $this->assertNotNull($res->json('notice'));
@@ -319,7 +327,8 @@ class Phase9Test extends TestCase
     public function test_assistant_unavailable_and_limits(): void
     {
         $this->enableAi(['groq']);
-        app(SettingsRepository::class)->set('ai.daily_guest', 2);
+        app(SettingsRepository::class)->set('ai.daily_user', 2);
+        $this->actingAs($this->customer());
         $this->aiReplies = ['api.groq.com' => $this->ok('Answer')];
         $this->postJson('/assistant/chat', ['message' => 'one?'])->assertOk();
         $this->postJson('/assistant/chat', ['message' => 'two?'])->assertOk();

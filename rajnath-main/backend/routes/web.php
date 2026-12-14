@@ -271,6 +271,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::get('finance', [Admin\FinanceController::class, 'index'])->name('finance.index');
     Route::get('finance/orders/{ref}', [Admin\FinanceController::class, 'order'])->name('finance.order');
     Route::post('finance/orders/{ref}/refunds', [Admin\FinanceController::class, 'requestRefund'])->name('finance.refund.request');
+    Route::post('finance/orders/{ref}/appointment', [Admin\FinanceController::class, 'confirmAppointment'])->name('finance.appointment');
     Route::post('finance/reconcile', [Admin\FinanceController::class, 'reconcile'])->name('finance.reconcile');
     Route::post('finance/findings/{id}/resolve', [Admin\FinanceController::class, 'resolveFinding'])->whereNumber('id')->name('finance.finding.resolve');
     Route::get('payments', [Admin\FinanceController::class, 'settings'])->name('payments.settings');

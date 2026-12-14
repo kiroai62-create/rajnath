@@ -26,7 +26,7 @@
         <aside class="space-y-4">
             <section class="card p-5 text-sm">
                 <h2 class="text-base">Customer</h2>
-                <p class="mt-2"><a href="https://wa.me/{{ ltrim($c->phone_e164, '+') }}" rel="noopener">{{ $c->phone_e164 }}</a>{{ $c->name ? ' · '.$c->name : '' }}</p>
+                <p class="mt-2">@if ($c->phone_e164)<a href="https://wa.me/{{ ltrim($c->phone_e164, '+') }}" rel="noopener">{{ $c->phone_e164 }}</a>@else<span class="text-ink-600">Number hidden by WhatsApp (the AI asks for it)</span>@endif{{ $c->name ? ' · '.$c->name : '' }}</p>
                 @if ($user)<p class="mt-1">Account: <a href="{{ route('admin.customers.show', $user->ref ?? $user->id) }}">{{ $user->name }}</a></p>@else<p class="mt-1 text-ink-600">No account with this number.</p>@endif
                 <div class="mt-3 flex flex-wrap gap-2">
                     <form method="POST" action="{{ route('admin.whatsapp.inbox.toggle', $c->id) }}">@csrf<input type="hidden" name="what" value="bot"><button class="btn-outline">{{ $c->bot_paused ? 'Resume AI replies' : 'Pause AI (team replies)' }}</button></form>
