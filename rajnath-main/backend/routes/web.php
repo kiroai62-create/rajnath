@@ -159,8 +159,8 @@ Route::middleware('customer')->prefix('checkout')->name('checkout.')->group(func
     Route::post('details/{variant}', [Web\PaymentController::class, 'submitDetails'])->middleware('throttle:checkout')->name('details.submit');
     Route::post('balance/{ref}', [Web\PaymentController::class, 'payBalance'])->middleware('throttle:checkout')->name('balance');
     Route::get('{ref}', [Web\PaymentController::class, 'show'])->name('show');
-    Route::post('{ref}/verify', [Web\PaymentController::class, 'verify'])->name('verify');
-    Route::post('{ref}/cancel', [Web\PaymentController::class, 'cancel'])->name('cancel');
+    Route::post('{ref}/verify', [Web\PaymentController::class, 'verify'])->middleware('throttle:checkout')->name('verify');
+    Route::post('{ref}/cancel', [Web\PaymentController::class, 'cancel'])->middleware('throttle:checkout')->name('cancel');
 });
 Route::post('/webhooks/razorpay', RazorpayWebhookController::class)->withoutMiddleware([ValidateCsrfToken::class])->name('webhooks.razorpay');
 // WhatsApp: Meta Cloud API (verify + signed events) and the WhatsApp Web sidecar (shared secret).

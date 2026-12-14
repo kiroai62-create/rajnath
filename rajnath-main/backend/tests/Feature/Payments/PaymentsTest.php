@@ -103,7 +103,13 @@ class PaymentsTest extends TestCase
         $this->assertSame('pending_payment', $order->status);
         $snap = json_decode($order->snapshot, true);
         $this->assertSame(210000, $snap['price_minor']);
-        $this->get("/checkout/{$order->ref}")->assertOk()->assertSee('checkout.razorpay.com')->assertSee('order_T1');
+        $page = $this->get("/checkout/{$order->ref}")->assertOk()->assertSee('checkout.razorpay.com')->assertSee('order_T1');
+        // Razorpay's script and windows are allowed on the payment page only, and the page is never cached.
+        $csp = (string) $page->headers->get('Content-Security-Policy');
+        $this->assertStringContainsString('https://*.razorpay.com', $csp);
+        $this->assertSame('same-origin-allow-popups', $page->headers->get('Cross-Origin-Opener-Policy'));
+        $this->assertStringContainsString('no-store', (string) $page->headers->get('Cache-Control'));
+        $this->assertStringNotContainsString('razorpay', (string) $this->get('/faq')->headers->get('Content-Security-Policy'));
 
         // Same idempotency key → same order, no second Razorpay order.
         $this->post('/checkout', ['variant' => $v->ref, 'key' => 'k1']);

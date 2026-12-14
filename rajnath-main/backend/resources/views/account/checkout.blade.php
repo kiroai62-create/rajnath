@@ -24,6 +24,7 @@
         </dl>
         @if (! empty($snap['disclaimer']))<p class="mt-4 rounded-xl bg-ivory-100 p-3 text-xs">{{ $snap['disclaimer'] }}</p>@endif
         @error('payment')<p class="field-error mt-3" role="alert">{{ $message }}</p>@enderror
+        @unless ($rzp)<p class="mt-3 rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200" role="status">Online payment is not available for this order right now. Please refresh in a minute; if it continues, contact us.</p>@endunless
         <form method="POST" action="{{ route('checkout.verify', $o->ref) }}" x-ref="verify">
             @csrf
             <input type="hidden" name="razorpay_payment_id" x-ref="pid"><input type="hidden" name="razorpay_order_id" x-ref="oid"><input type="hidden" name="razorpay_signature" x-ref="sig">
@@ -31,9 +32,9 @@
         <p class="mt-3 text-sm text-danger-700" role="alert" x-text="error"></p>
         <div class="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-between">
             <form method="POST" action="{{ route('checkout.cancel', $o->ref) }}">@csrf<button class="btn-outline w-full">Cancel order</button></form>
-            <button type="button" class="btn-primary" @click="pay" :disabled="busy">Pay {{ \App\Support\Money::format((int) $o->payable_minor) }} securely</button>
+            <button type="button" class="btn-primary" @click="pay" :disabled="busy" @disabled(! $rzp)>Pay {{ \App\Support\Money::format((int) $o->payable_minor) }} securely</button>
         </div>
         <p class="mt-4 text-xs text-ink-600">Payments are processed by Razorpay (UPI, cards, net banking, wallets). We never see your card details.</p>
     </div>
-    <script src="https://checkout.razorpay.com/v1/checkout.js" nonce="{{ \Illuminate\Support\Facades\Vite::cspNonce() }}" defer></script>
+    <script src="https://checkout.razorpay.com/v1/checkout.js" nonce="{{ \Illuminate\Support\Facades\Vite::cspNonce() }}" async></script>
 </x-layouts.account>

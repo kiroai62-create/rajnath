@@ -209,11 +209,19 @@ Alpine.data('countdown', () => ({
 // server, which verifies the signature and confirms the captured amount with Razorpay.
 Alpine.data('razorpayCheckout', () => ({
     busy: false, error: '',
-    pay() {
+    // The Razorpay script loads in the background; a quick tap waits for it (up to 15 s) instead of failing.
+    async ready() {
+        for (let i = 0; i < 60 && !window.Razorpay; i++) { await new Promise((r) => setTimeout(r, 250)); }
+        return !!window.Razorpay;
+    },
+    async pay() {
+        if (this.busy) { return; }
         const d = this.$el.dataset;
-        if (!window.Razorpay) { this.error = 'The payment window could not load. Check your connection and try again.'; return; }
+        if (!d.key || !d.order) { this.error = 'Online payment is not ready for this order. Please refresh the page or contact us.'; return; }
         this.busy = true; this.error = '';
-        const rzp = new window.Razorpay({
+        if (!(await this.ready())) { this.busy = false; this.error = 'The payment window could not load. Check your connection (or turn off an ad blocker) and try again.'; return; }
+        let rzp;
+        try { rzp = new window.Razorpay({
             key: d.key, order_id: d.order, amount: Number(d.amount), currency: 'INR', name: d.name,
             prefill: { name: d.customer, email: d.email || undefined, contact: d.contact || undefined },
             theme: { color: '#141a3c' },
@@ -222,7 +230,7 @@ Alpine.data('razorpayCheckout', () => ({
                 this.$refs.verify.submit();
             },
             modal: { ondismiss: () => { this.busy = false; } },
-        });
+        }); } catch (e) { this.busy = false; this.error = 'The payment window could not open. Please refresh and try again.'; return; }
         rzp.on('payment.failed', (r) => { this.busy = false; this.error = (r.error && r.error.description) || 'Payment failed. You have not been charged; please try again.'; });
         rzp.open();
     },
