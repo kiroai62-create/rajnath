@@ -22,6 +22,38 @@ class ReportDrafter
 {
     public function __construct(private AiProviders $ai, private SettingsRepository $settings, private AuditLogger $audit) {}
 
+    /** Words per section the AI aims for (Admin › AI assistant › report length), 300–1500, default 700. */
+    public function words(): int
+    {
+        return max(300, min(1500, (int) $this->settings->get('ai.reports.words', 700)));
+    }
+
+    /** Rewrites one section with AI (from the report editor); the rest of the report is kept. */
+    public function redraftSection(object $job, string $key): string
+    {
+        $defs = ReportJobs::sections($job->offering_slug, false);
+        if ($job->status !== 'in_preparation' || ! isset($defs[$key]) || ! $job->chart) {
+            throw new RuntimeException('This section cannot be rewritten.');
+        }
+        $title = (string) (DB::table('offerings as o')->join('offering_translations as t', 't.offering_id', '=', 'o.id')
+            ->where('o.slug', $job->offering_slug)->where('t.locale', 'en')->value('t.title') ?: str_replace('-', ' ', $job->offering_slug));
+        $start = CarbonImmutable::now('Asia/Kolkata')->startOfDay();
+        $days = (int) ($job->period_days ?: 0);
+        $period = $days > 0 ? 'The predictions must cover exactly '.$start->format('d M Y').' to '.$start->addDays($days)->format('d M Y')." ($days days)." : 'Give timing for the next 12 months where needed.';
+        $sky = $days > 0 ? rescue(fn () => app(RashifalWriter::class)->sky($start, $start->addDays(min($days, 730))), '', false) : '';
+        [$provider, $model, $got] = $this->draftPart($title, [$key => $defs[$key]], json_decode($job->chart, true) ?: [], json_decode((string) $job->subjects, true) ?: [],
+            $job->language === 'hi' ? 'Hindi (Devanagari script, simple everyday words)' : 'English (simple, warm, Indian English)', $period, $sky, $job);
+        if (mb_strlen($got[$key] ?? '') < 60) {
+            throw new RuntimeException($this->ai->label($provider).' returned an unusable section.');
+        }
+        $all = json_decode((string) $job->sections, true) ?: [];
+        $all[$key] = $got[$key];
+        DB::table('report_jobs')->where('id', $job->id)->update(['sections' => json_encode($all, JSON_UNESCAPED_UNICODE), 'ai_provider' => mb_substr($provider.' · '.$model, 0, 60), 'updated_at' => now()]);
+        $this->audit->record('report.ai_section_rewritten', null, ['job' => $job->ref, 'section' => $key], null, 'system');
+
+        return $got[$key];
+    }
+
     /** AI is on and drafting is not switched off (Admin › AI assistant). */
     public function available(): bool
     {
@@ -38,7 +70,7 @@ class ReportDrafter
         if ($job->status !== 'in_preparation' || ! $job->chart) {
             throw new RuntimeException('Report is not ready for drafting.');
         }
-        $defs = ReportJobs::sections($job->offering_slug);
+        $defs = ReportJobs::sections($job->offering_slug, false);
         $title = (string) (DB::table('offerings as o')->join('offering_translations as t', 't.offering_id', '=', 'o.id')
             ->where('o.slug', $job->offering_slug)->where('t.locale', 'en')->value('t.title') ?: str_replace('-', ' ', $job->offering_slug));
         $chart = json_decode($job->chart, true) ?: [];
@@ -49,15 +81,29 @@ class ReportDrafter
         $period = $days > 0 ? 'The predictions must cover exactly the period '.$start->format('d M Y').' to '.$start->addDays($days)->format('d M Y')." ($days days). Divide timed sections by month (or by quarter for periods longer than 18 months) inside that period only." : 'Give timing for the next 12 months where a section needs timing.';
         $sky = $days > 0 ? rescue(fn () => app(RashifalWriter::class)->sky($start, $start->addDays(min($days, 730))), '', false) : '';
 
-        // Written three sections at a time: free models limit how long one answer may be, and a cut-off answer
+        // Written two sections at a time: free models limit how long one answer may be, and a cut-off answer
         // would lose every section. Each part sees the same chart, period and question.
         $sections = [];
         $provider = $model = '';
-        foreach (array_chunk($defs, 3, true) as $part) {
+        foreach (array_chunk($defs, 2, true) as $part) {
             [$provider, $model, $got] = $this->draftPart($title, $part, $chart, $subjects, $lang, $period, $sky, $job);
             $sections += $got;
         }
         $sections = array_replace(array_fill_keys(array_keys($defs), ''), $sections);
+        // A section that came back much shorter than asked is written again on its own, once.
+        foreach ($sections as $k => $text) {
+            if (mb_strlen($text) < $this->words() * 3) {
+                [, , $again] = $this->draftPart($title, [$k => $defs[$k]], $chart, $subjects, $lang, $period, $sky, $job);
+                if (mb_strlen($again[$k] ?? '') > mb_strlen($text)) {
+                    $sections[$k] = $again[$k];
+                }
+            }
+        }
+        // Acharya Ji's own note is never written by the AI and never overwritten.
+        $old = json_decode((string) $job->sections, true) ?: [];
+        if (! empty($old[ReportJobs::NOTE])) {
+            $sections = [ReportJobs::NOTE => $old[ReportJobs::NOTE]] + $sections;
+        }
         if (count(array_filter($sections, fn ($t) => mb_strlen($t) >= 60)) < min(2, count($defs))) {
             throw new RuntimeException($this->ai->label($provider).' returned an unusable draft.');
         }
@@ -78,7 +124,9 @@ class ReportDrafter
         $system = 'You are the senior writer for Acharya Dr. Rajnath Jha, a Vedic astrologer in Patna. Write a personalised '.$title.' report from the exact chart data given. '
             .'Use classical Parashari Jyotish (sidereal, Lahiri ayanamsha, whole-sign houses, Vimshottari dasha). Refer to real placements from the data (houses, signs, nakshatras, dasha dates); never invent positions. '
             .'Be specific, balanced and kind: no fear, no guarantees, no medical, legal or financial instructions; remedies are traditional (mantra, daan, puja, fasting, gemstone only as "consult before wearing"). '
-            ."Write in $lang. Each section: 120–350 words, short paragraphs separated by a blank line, no markdown headings, no bullet symbols. "
+            .'This is a paid, detailed report: go deep. In every section explain which placements, house lords, yogas, nakshatras, dasha and antardasha periods and transits lead to each point, give concrete periods with month and year, '
+            .'practical advice for each period, and end with clear guidance. Do not repeat the same idea in different words. '
+            ."Write in $lang. Each section: at least {$this->words()} words (more where the chart has more to say), 6–12 paragraphs separated by a blank line, no markdown headings, no bullet symbols. "
             .'Reply with ONLY a JSON object whose keys are exactly: '.implode(', ', array_keys($defs)).'.';
         $user = "Report: $title\nSections to write (key: title):\n".collect($defs)->map(fn ($t, $k) => "- $k: $t")->implode("\n")
             ."\n\n".$period
@@ -89,7 +137,8 @@ class ReportDrafter
         $json = [];
         $provider = $model = '';
         for ($try = 0; $try < 2 && $json === []; $try++) {
-            [$provider, $model, $text] = $this->ai->withPurpose('report')->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], 5000);
+            $tokens = min(16000, (int) ($this->words() * count($defs) * 3.2) + 1500);   // Hindi needs about 3 tokens a word
+            [$provider, $model, $text] = $this->ai->withPurpose('report')->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], $tokens);
             $json = RashifalWriter::extractJson($text);
         }
         $out = [];

@@ -70,6 +70,7 @@
             </fieldset>
             <div class="grid gap-4 sm:grid-cols-2">
                 <x-field name="daily_user" label="Questions per signed-in customer per day" type="number" :value="$limits['user']" hint="Customers must sign in with a verified OTP to use the assistant." />
+                <x-field name="report_words" label="Report detail: words per section" type="number" min="300" max="1500" step="50" :value="$reportWords" hint="300–1500. 700 gives a detailed report; 1000+ a very detailed one (more AI tokens)." />
             </div>
             <button class="btn-primary">Save AI settings</button>
         </form>

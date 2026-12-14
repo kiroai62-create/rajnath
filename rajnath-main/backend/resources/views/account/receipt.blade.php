@@ -20,6 +20,7 @@
             @if (($snap['bonus_minor'] ?? 0) > 0)<div class="flex justify-between gap-3"><dt class="text-ink-600">Bonus credit</dt><dd>{{ \App\Support\Money::format((int) $snap['bonus_minor']) }}</dd></div>@endif
             @foreach ($refunds as $r)<div class="flex justify-between gap-3 text-success-700"><dt>Refunded ({{ $r->destination === 'wallet' ? 'to wallet' : 'to original payment' }})</dt><dd>−{{ \App\Support\Money::format((int) $r->amount_minor) }}</dd></div>@endforeach
         </dl>
+        @if ($w = \App\Domain\Payments\Checkout::workStatus($o))<p class="mt-4 rounded-xl bg-ivory-100 p-3 text-sm">Status: <a href="{{ $w['link'] }}" class="font-semibold">{{ $w['label'] }}</a></p>@endif
         @php $planNote = \App\Domain\Payments\PaymentPlan::describe($o); $due = \App\Domain\Payments\PaymentPlan::balanceDue($o); @endphp
         @if ($planNote)<p class="mt-4 rounded-xl bg-ivory-100 p-3 text-sm">{{ $planNote }}@if (isset($snap['payment_plan']['full_minor'])) · Full price {{ \App\Support\Money::format((int) $snap['payment_plan']['full_minor']) }}@endif</p>@endif
         @if ($due > 0)

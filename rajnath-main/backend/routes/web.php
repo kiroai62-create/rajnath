@@ -306,6 +306,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
         Route::get('reports/{ref}', 'report')->name('ops.report');
         Route::post('reports/{ref}', 'saveReport')->name('ops.report.save');
         Route::post('reports/{ref}/ai-draft', 'redraftReport')->middleware('throttle:admin-ai')->name('ops.report.ai');
+        Route::post('reports/{ref}/ai-section', 'redraftReportSection')->middleware('throttle:admin-ai')->name('ops.report.ai.section');
         Route::get('support', 'tickets')->name('ops.tickets');
         Route::get('support/{ref}', 'ticket')->name('ops.ticket');
         Route::post('support/{ref}', 'ticketReply')->name('ops.ticket.reply');

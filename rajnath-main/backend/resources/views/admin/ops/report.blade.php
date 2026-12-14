@@ -21,20 +21,29 @@
         <form method="POST" action="{{ route('admin.ops.report.save', $j->ref) }}" class="card min-w-0 space-y-4 p-5">
             @csrf <h2 class="text-lg">Review the report ({{ $j->language === 'hi' ? 'Hindi' : 'English' }})</h2>
             @if ($j->ai_drafted_at ?? null)
-                <p class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">AI draft written {{ \Illuminate\Support\Carbon::parse($j->ai_drafted_at)->diffForHumans() }} ({{ $j->ai_provider }}). Read every section, correct anything needed, then press <strong>Approve &amp; send</strong>. The customer sees nothing until you approve.</p>
+                <p class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">AI draft written {{ \Illuminate\Support\Carbon::parse($j->ai_drafted_at)->diffForHumans() }} ({{ $j->ai_provider }}). Read every section, correct or add anything you want (you can also rewrite one section with AI), then press <strong>Approve &amp; send</strong>. The customer sees nothing until you approve; then they get it by app, email and WhatsApp.</p>
             @elseif ($j->ai_error ?? null)
                 <p class="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">AI draft failed: {{ $j->ai_error }}</p>
             @elseif ($j->status === 'in_preparation' && $aiReady)
                 <p class="rounded-xl bg-ivory-100 p-3 text-sm">The AI is writing the draft. Refresh in a minute, or press “Write with AI now”.</p>
             @endif
             @foreach ($defs as $k => $h)
-                <div><label for="s-{{ $k }}" class="field-label">{{ $h }}</label><textarea id="s-{{ $k }}" name="sections[{{ $k }}]" rows="5" class="input" @disabled($j->status !== 'in_preparation')>{{ old("sections.$k", $sections[$k] ?? '') }}</textarea></div>
+                @php $isNote = $k === \App\Domain\Reports\ReportJobs::NOTE; $len = mb_strlen((string) old("sections.$k", $sections[$k] ?? '')); @endphp
+                <div @class(['rounded-2xl bg-gold-50 p-3 ring-1 ring-gold-200' => $isNote])>
+                    <div class="flex flex-wrap items-end justify-between gap-2">
+                        <label for="s-{{ $k }}" class="field-label">{{ $h }} @if ($isNote)<span class="font-normal text-ink-600">— written by Acharya Ji only (optional); shown first in the report</span>@endif</label>
+                        <span class="flex items-center gap-2 text-xs text-ink-600">{{ number_format($len ? str_word_count(strip_tags((string) old("sections.$k", $sections[$k] ?? ''))) ?: (int) round($len / 6) : 0) }} words
+                            @if (! $isNote && $j->status === 'in_preparation' && $aiReady && $chart)<button form="ai-section" name="section" value="{{ $k }}" class="btn-ghost min-h-8 px-2 text-xs" onclick="return confirm('Rewrite this section with AI? Your text in this section will be replaced.')">Rewrite with AI</button>@endif</span>
+                    </div>
+                    <textarea id="s-{{ $k }}" name="sections[{{ $k }}]" rows="{{ $isNote ? 5 : 12 }}" maxlength="30000" class="input mt-1" @disabled($j->status !== 'in_preparation')>{{ old("sections.$k", $sections[$k] ?? '') }}</textarea>
+                </div>
             @endforeach
             @error('sections')<p class="field-error">{{ $message }}</p>@enderror
             @if ($j->status === 'in_preparation')<div class="flex flex-col gap-3 sm:flex-row sm:justify-end"><button name="action" value="draft" class="btn-outline">Save draft</button><button name="action" value="complete" class="btn-primary">Approve &amp; send to customer</button></div>
                 @if ($due > 0)<p class="text-right text-xs text-ink-600">The customer sees a preview and pays the balance of {{ \App\Support\Money::format($due) }} to download the full PDF.</p>@endif
             @elseif ($j->approved_at ?? null)<p class="text-sm text-ink-600">Approved {{ \Illuminate\Support\Carbon::parse($j->approved_at)->tz('Asia/Kolkata')->format('d M Y, g:i A') }}.</p>@endif
         </form>
+        <form method="POST" action="{{ route('admin.ops.report.ai.section', $j->ref) }}" id="ai-section" class="hidden">@csrf</form>
         @if ($j->status === 'in_preparation' && $aiReady && $chart)
             <form method="POST" action="{{ route('admin.ops.report.ai', $j->ref) }}" class="xl:col-start-2" onsubmit="return confirm('Replace the current text with a new AI draft?')">@csrf<button class="btn-outline">{{ ($j->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI now' }}</button></form>
         @endif

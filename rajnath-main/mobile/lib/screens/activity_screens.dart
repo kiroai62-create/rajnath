@@ -117,7 +117,8 @@ class OrdersScreen extends StatelessWidget {
                     title: Text(tr('${o['label'] ?? humanize(o['kind'])}')),
                     subtitle: Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [StatusChip(o['status']), Text(tr(_date(o['created_at'])))]),
+                      child: Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [StatusChip(o['status']), Text(tr(_date(o['created_at']))),
+                        if (o['work'] is Map) Text(tr('${o['work']['label']}'), style: const TextStyle(fontWeight: FontWeight.w600, color: ArjColors.ink800))]),
                     ),
                     trailing: Text(tr(formatPaise((o['subtotal_minor'] as num?)?.toInt() ?? 0)), style: const TextStyle(fontWeight: FontWeight.w600)),
                     onTap: () async {
@@ -179,6 +180,20 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 _kv('Subtotal', formatPaise(m('subtotal_minor') ?? 0)),
                 if ((m('wallet_applied_minor') ?? 0) > 0) _kv('From wallet', '− ${formatPaise(m('wallet_applied_minor'))}'),
                 _kv('Paid online', formatPaise(m('payable_minor') ?? 0), bold: true),
+                if (o['work'] is Map)
+                  Container(
+                    margin: const EdgeInsets.only(top: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const {'ready', 'scheduled'}.contains(o['work']['state']) ? Colors.green.shade50 : ArjColors.ivory100,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(children: [
+                      Icon(const {'ready', 'scheduled', 'done'}.contains(o['work']['state']) ? Icons.check_circle_outline : Icons.hourglass_top_outlined, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(tr('${o['work']['label']}'), style: const TextStyle(fontWeight: FontWeight.w600))),
+                    ]),
+                  ),
                 if (o['plan_note'] != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(tr('${o['plan_note']}'), style: const TextStyle(color: ArjColors.ink600))),
                 if ((m('balance_due_minor') ?? 0) > 0)
                   Padding(

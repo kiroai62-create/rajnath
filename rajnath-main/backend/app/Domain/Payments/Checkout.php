@@ -439,6 +439,66 @@ class Checkout
             .$step.($order->kind === 'service' ? '' : $balance), $order->ref, route('account.receipt', $order->ref));
     }
 
+    /**
+     * Where the work of a service order stands, for the customer's order list, the receipt, the app and the admin:
+     * state (waiting|working|review|ready|scheduled|done), a short label, the customer page and the admin page.
+     *
+     * @return array{state: string, label: string, link: ?string, admin_link: ?string}|null
+     */
+    public static function workStatus(object $order): ?array
+    {
+        if ($order->kind !== 'service' || ! in_array($order->status, ['paid', 'partially_refunded'], true) || ! empty($order->parent_order_id)) {
+            return null;
+        }
+        $due = PaymentPlan::balanceDue($order);
+        $balance = $due > 0 ? ' · balance ₹'.number_format($due / 100, 2).' to download' : '';
+        if ($j = DB::table('report_jobs')->where('order_id', $order->id)->first()) {
+            [$state, $label] = match ($j->status) {
+                'awaiting_details' => ['waiting', 'Waiting for your birth details'],
+                'in_preparation' => $j->ai_drafted_at ? ['review', 'Being checked by Acharya Ji'] : ['working', 'Your report is being prepared'],
+                default => ['ready', ($due > 0 ? 'Report ready — preview' : 'Report ready to download').$balance],
+            };
+
+            return ['state' => $state, 'label' => $label, 'link' => route('account.reports.show', $j->ref), 'admin_link' => route('admin.ops.report', $j->ref)];
+        }
+        if ($p = DB::table('palm_readings')->where('order_id', $order->id)->first()) {
+            [$state, $label] = match ($p->status) {
+                'awaiting_photos', 'needs_new_photos' => ['waiting', 'Waiting for your palm photos'],
+                'completed' => ['ready', ($due > 0 ? 'Reading ready — preview' : 'Reading ready to download').$balance],
+                default => ['working', 'Acharya Ji\'s team is reading your palms'],
+            };
+
+            return ['state' => $state, 'label' => $label, 'link' => route('account.palm.show', $p->ref), 'admin_link' => route('admin.palm.show', $p->ref)];
+        }
+        if ($b = DB::table('bookings')->where('order_id', $order->id)->first()) {
+            [$state, $label] = match ($b->status) {
+                'confirmed' => ['scheduled', 'Consultation on '.\App\Domain\Booking\Slots::when($b)],
+                'completed' => ['done', 'Consultation completed'],
+                'no_show' => ['done', 'Consultation missed'],
+                default => ['done', ucfirst(str_replace('_', ' ', (string) $b->status))],
+            };
+
+            return ['state' => $state, 'label' => $label, 'link' => route('account.bookings'), 'admin_link' => route('admin.ops.bookings')];
+        }
+        if ($pb = DB::table('puja_bookings')->where('order_id', $order->id)->first()) {
+            [$state, $label] = match ($pb->status) {
+                'awaiting_details' => ['waiting', 'Waiting for the sankalp details'],
+                'scheduled' => ['scheduled', 'Puja fixed for '.\Illuminate\Support\Carbon::parse($pb->scheduled_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A').' IST'],
+                'performed', 'completed' => ['done', 'Puja performed'],
+                'cancelled' => ['done', 'Cancelled'],
+                default => ['working', 'Our team is fixing the date'],
+            };
+
+            return ['state' => $state, 'label' => $label, 'link' => route('account.puja.show', $pb->ref), 'admin_link' => route('admin.ops.puja', $pb->ref)];
+        }
+        if (! empty($order->appointment_at)) {
+            return ['state' => 'scheduled', 'label' => 'Fixed for '.\Illuminate\Support\Carbon::parse($order->appointment_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A').' IST',
+                'link' => route('account.receipt', $order->ref), 'admin_link' => route('admin.finance.order', $order->ref)];
+        }
+
+        return ['state' => 'working', 'label' => 'Our team will call you to fix the date and time', 'link' => route('account.receipt', $order->ref), 'admin_link' => route('admin.finance.order', $order->ref)];
+    }
+
     /** The customer's next step for a paid order, used by the web receipt, the app and notices. */
     public static function next(object $order): ?array
     {

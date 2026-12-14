@@ -41,6 +41,8 @@ class CommerceController extends Controller
             'payment_plan' => $snap['payment_plan'] ?? ['type' => 'full'], 'balance_due_minor' => PaymentPlan::balanceDue($o),
             'balance_paid_at' => self::iso($o->balance_paid_at ?? null), 'plan_note' => PaymentPlan::describe($o),
             'appointment_at' => self::iso($o->appointment_at ?? null), 'appointment_note' => $o->appointment_note ?? null,
+            // {state: waiting|working|review|ready|scheduled|done, label} where the work of the order stands
+            'work' => ($w = Checkout::workStatus($o)) ? ['state' => $w['state'], 'label' => $w['label']] : null,
             'next' => in_array($o->status, ['paid', 'partially_refunded'], true) ? Checkout::next($o) : null,
             'invoices' => DocumentApiController::invoicesFor($o),
             // the customer's review of this order, if any: {ref, status}

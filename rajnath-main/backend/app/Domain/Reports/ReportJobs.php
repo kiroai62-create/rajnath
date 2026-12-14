@@ -78,9 +78,21 @@ class ReportJobs
 
     public function __construct(private KundliService $kundli, private AuditLogger $audit) {}
 
-    public static function sections(string $slug): array
+    /** Optional section only Acharya Ji writes (never the AI): shown first in the report and the PDF. */
+    public const NOTE = 'acharya_note';
+
+    public const NOTE_TITLE = "Acharya Ji's personal guidance";
+
+    /**
+     * Sections of a report, in order. With $withNote the personal note of Acharya Ji comes first.
+     *
+     * @return array<string, string>
+     */
+    public static function sections(string $slug, bool $withNote = true): array
     {
-        return self::SECTIONS[$slug] ?? self::DEFAULT;
+        $defs = self::SECTIONS[$slug] ?? self::DEFAULT;
+
+        return $withNote ? [self::NOTE => self::NOTE_TITLE] + $defs : $defs;
     }
 
     /** Reports that are printed and posted to the customer (they also need a delivery address). */
@@ -194,7 +206,7 @@ class ReportJobs
         foreach ($defs as $k => $_) {
             $clean[$k] = trim((string) ($sections[$k] ?? ''));
         }
-        if ($complete && count(array_filter($clean, fn ($t) => mb_strlen($t) >= 40)) < min(2, count($defs))) {
+        if ($complete && count(array_filter(array_diff_key($clean, [self::NOTE => 1]), fn ($t) => mb_strlen($t) >= 40)) < min(2, count($defs) - 1)) {
             throw ValidationException::withMessages(['sections' => 'Write at least two sections (40+ characters each) before publishing.']);
         }
         DB::table('report_jobs')->where('id', $job->id)->update(['sections' => json_encode($clean, JSON_UNESCAPED_UNICODE), 'assigned_to' => $job->assigned_to ?? $staff->id,
@@ -205,10 +217,14 @@ class ReportJobs
             app(Reviews::class)->invite((int) $job->order_id);
             $order = DB::table('orders')->find($job->order_id);
             $due = $order ? PaymentPlan::balanceDue($order) : 0;
+            $title = (string) (DB::table('offerings as o')->join('offering_translations as t', 't.offering_id', '=', 'o.id')->where('o.slug', $job->offering_slug)->where('t.locale', 'en')->value('t.title') ?: 'Your report');
+            $for = collect(json_decode((string) $job->subjects, true) ?: [])->pluck('name')->filter()->implode(' & ');
             app(Notifier::class)->send($job->user_id, 'report', 'Your report is ready',
-                $due > 0
-                    ? 'Your report from '.config('brand')['brand.name'].' has been checked and approved by Acharya Ji\'s team. See the preview now, and pay the balance of ₹'.number_format($due / 100, 2).' to download the complete PDF.'
-                    : 'Your report from '.config('brand')['brand.name'].' has been checked and approved by Acharya Ji\'s team. It is ready to read and download as PDF.',
+                $title.($for ? ' for '.$for : '').' has been checked and approved by Acharya Ji.'
+                .($job->period_days ? ' Period: '.self::periodLabel((int) $job->period_days).'.' : '')
+                .($due > 0
+                    ? ' See the preview now, and pay the balance of ₹'.number_format($due / 100, 2).' to read the complete report and download the PDF.'
+                    : ' Read it now and download the PDF from your account.'),
                 $job->ref, route('account.reports.show', $job->ref));
         }
     }

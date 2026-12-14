@@ -5,11 +5,13 @@
         @endforeach
     </ul></nav>
     <div class="table-wrap mt-4" role="region" aria-label="Reports" tabindex="0"><table class="table">
-        <thead><tr><th scope="col">Report</th><th scope="col">Customer</th><th scope="col">Language</th><th scope="col">Waiting since</th></tr></thead>
+        <thead><tr><th scope="col">Report</th><th scope="col">Customer</th><th scope="col">Language</th><th scope="col">Period</th><th scope="col">Stage</th><th scope="col">Waiting since</th></tr></thead>
         <tbody>@forelse ($rows as $r)<tr>
             <td><a href="{{ route('admin.ops.report', $r->ref) }}" class="font-medium">{{ \Illuminate\Support\Str::headline($r->offering_slug) }}</a></td><td>{{ $r->customer }}</td><td>{{ $r->language === 'hi' ? 'Hindi' : 'English' }}</td>
+            <td class="text-xs">{{ \App\Domain\Reports\ReportJobs::periodLabel($r->period_days ?? null) ?? '—' }}</td>
+            <td>@if ($r->status === 'completed')<span class="badge-success">approved &amp; sent</span>@elseif ($r->ai_drafted_at ?? null)<span class="badge-gold">AI draft ready — review</span>@elseif ($r->ai_error ?? null)<span class="badge-danger" title="{{ $r->ai_error }}">AI failed — write or retry</span>@elseif ($r->status === 'in_preparation')<span class="badge-ink">AI writing…</span>@else<span class="badge-ink">waiting for customer</span>@endif</td>
             <td>{{ \Illuminate\Support\Carbon::parse($r->updated_at)->diffForHumans() }}</td></tr>
-        @empty<tr><td colspan="4" class="py-8 text-center text-ink-600">Nothing here.</td></tr>@endforelse</tbody>
+        @empty<tr><td colspan="6" class="py-8 text-center text-ink-600">Nothing here.</td></tr>@endforelse</tbody>
     </table></div>
     <div class="mt-4">{{ $rows->links() }}</div>
 </x-layouts.admin>

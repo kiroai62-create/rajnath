@@ -6,6 +6,8 @@
                 <div><dt class="text-ink-600">Status</dt><dd class="font-medium">{{ str_replace('_', ' ', $o->status) }}</dd></div>
                 <div><dt class="text-ink-600">Item</dt><dd class="font-medium">{{ \App\Domain\Payments\Checkout::label($o->kind, $snap) }}</dd></div>
                 <div><dt class="text-ink-600">Total / wallet / online</dt><dd class="font-medium tabular-nums">{{ \App\Support\Money::format((int) $o->subtotal_minor) }} / {{ \App\Support\Money::format((int) $o->wallet_applied_minor) }} / {{ \App\Support\Money::format((int) $o->payable_minor) }}</dd></div>
+                @if ($w = \App\Domain\Payments\Checkout::workStatus($o))<div class="sm:col-span-2"><dt class="text-ink-600">Work</dt><dd class="font-medium"><a href="{{ $w['admin_link'] }}">{{ $w['label'] }} ›</a></dd></div>@endif
+                @if ($plan = \App\Domain\Payments\PaymentPlan::describe($o))<div class="sm:col-span-2"><dt class="text-ink-600">Payment plan</dt><dd class="font-medium">{{ $plan }}</dd></div>@endif
                 <div><dt class="text-ink-600">Refunded</dt><dd class="font-medium tabular-nums">{{ \App\Support\Money::format((int) $o->refunded_minor) }}</dd></div>
                 @if ((int) $o->discount_minor > 0)<div><dt class="text-ink-600">Coupon</dt><dd class="font-medium">{{ $snap['coupon']['code'] ?? '' }} · −{{ \App\Support\Money::format((int) $o->discount_minor) }} (price {{ \App\Support\Money::format((int) $o->list_minor) }})</dd></div>@endif
                 @if ((int) $o->tax_minor > 0)<div><dt class="text-ink-600">GST included</dt><dd class="font-medium tabular-nums">{{ \App\Support\Money::format((int) $o->tax_minor) }}</dd></div>@endif

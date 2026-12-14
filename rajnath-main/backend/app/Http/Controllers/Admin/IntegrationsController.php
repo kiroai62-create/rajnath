@@ -98,7 +98,7 @@ class IntegrationsController extends Controller
 
         return view('admin.integrations.assistant', [
             'providers' => $providers, 'enabled' => (bool) $this->settings->get('ai.enabled'), 'order' => (string) $this->settings->get('ai.order', AiProviders::DEFAULT_ORDER),
-            'status' => $ai->status(),
+            'status' => $ai->status(), 'reportWords' => app(\App\Domain\Reports\ReportDrafter::class)->words(),
             'usageToday' => AiUsage::summary(1), 'usageWeek' => AiUsage::summary(7),
             'callLog' => DB::table('ai_call_log')->orderByDesc('id')->limit(40)->get(),
             'cfAccount' => $this->settings->get('ai.cloudflare.account_id'), 'limits' => ['user' => Assistant::dailyLimit(auth()->user()), 'guest' => Assistant::dailyLimit(null)],
@@ -115,7 +115,7 @@ class IntegrationsController extends Controller
         $this->authorize('providers.manage');
         $ids = array_keys($ai->providers());
         $rules = ['enabled' => ['nullable', 'boolean'], 'order' => ['required', 'array', 'min:1'], 'order.*' => [Rule::in($ids)],
-            'daily_user' => ['required', 'integer', 'between:1,500'],
+            'daily_user' => ['required', 'integer', 'between:1,500'], 'report_words' => ['nullable', 'integer', 'between:300,1500'],
             'cloudflare_account_id' => ['nullable', 'regex:/^[a-f0-9]{32}$/'],
             'web_search' => ['nullable', 'boolean'], 'rashifal_enabled' => ['nullable', 'boolean'], 'rashifal_autopublish' => ['nullable', 'boolean'],
             'reports_enabled' => ['nullable', 'boolean'], 'whatsapp_bot' => ['nullable', 'boolean']];
@@ -142,6 +142,9 @@ class IntegrationsController extends Controller
         $this->settings->set('ai.cloudflare.account_id', $d['cloudflare_account_id'] ?? '', group: 'ai');
         $this->settings->set('ai.order', implode(',', array_unique($d['order'])), group: 'ai');
         $this->settings->set('ai.daily_user', (int) $d['daily_user'], group: 'ai');
+        if (! empty($d['report_words'])) {
+            $this->settings->set('ai.reports.words', (int) $d['report_words'], group: 'ai');
+        }
         $this->settings->set('ai.daily_guest', 0, group: 'ai'); // guest mode removed: the assistant needs a verified sign-in
         $this->settings->set('ai.enabled', (bool) ($d['enabled'] ?? false), group: 'ai');
         foreach (['web_search' => 'ai.web_search', 'rashifal_enabled' => 'ai.rashifal.enabled', 'rashifal_autopublish' => 'ai.rashifal.autopublish', 'reports_enabled' => 'ai.reports.enabled', 'whatsapp_bot' => 'whatsapp.bot.enabled'] as $field => $key) {

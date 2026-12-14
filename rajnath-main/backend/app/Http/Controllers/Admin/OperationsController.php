@@ -230,6 +230,26 @@ class OperationsController extends Controller
             'order' => $order, 'due' => $order ? PaymentPlan::balanceDue($order) : 0, 'aiReady' => app(ReportDrafter::class)->available()]);
     }
 
+    /** Rewrites one section with AI; Acharya Ji's edits in the other sections stay. */
+    public function redraftReportSection(Request $request, string $ref, ReportDrafter $drafter): RedirectResponse
+    {
+        $this->authorize('reports.fulfil');
+        $j = $this->row('report_jobs', $ref);
+        $key = (string) $request->validate(['section' => ['required', 'string', 'max:40']])['section'];
+        if (! $drafter->available()) {
+            return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI assistant).']);
+        }
+        try {
+            $drafter->redraftSection($j, $key);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return back()->withErrors(['sections' => 'AI could not rewrite this section: '.mb_substr($e->getMessage(), 0, 200)]);
+        }
+
+        return back()->with('status', '“'.(ReportJobs::sections($j->offering_slug)[$key] ?? $key).'” rewritten with AI. Please read it before approving.');
+    }
+
     /** Writes (or rewrites) the AI draft now; the team reviews it before publishing. */
     public function redraftReport(string $ref, ReportDrafter $drafter): RedirectResponse
     {
@@ -256,7 +276,7 @@ class OperationsController extends Controller
     public function saveReport(Request $request, string $ref, ReportJobs $jobs): RedirectResponse
     {
         $this->authorize('reports.fulfil');
-        $d = $request->validate(['sections' => ['array'], 'sections.*' => ['nullable', 'string', 'max:8000'], 'action' => ['required', 'in:draft,complete']]);
+        $d = $request->validate(['sections' => ['array'], 'sections.*' => ['nullable', 'string', 'max:30000'], 'action' => ['required', 'in:draft,complete']]);
         $jobs->save($this->row('report_jobs', $ref), $d['sections'] ?? [], $d['action'] === 'complete', $request->user());
 
         return back()->with('status', $d['action'] === 'complete' ? 'Report approved and sent to the customer (email, app and WhatsApp).' : 'Draft saved.');
