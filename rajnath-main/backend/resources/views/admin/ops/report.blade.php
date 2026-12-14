@@ -3,7 +3,7 @@
         <section class="card h-fit p-5 text-sm">
             @forelse ($subjects as $i => $s)
                 <div class="mb-4"><p class="font-semibold">{{ $s['name'] }}</p><p class="text-ink-600">{{ $s['birth_date'] }} {{ $s['birth_time'] }} · {{ $s['place']['label'] }}</p>
-                    @if ($chart)@php $c = $chart['charts'][$i]; @endphp
+                    @if (isset($chart['charts'][$i]))@php $c = $chart['charts'][$i]; @endphp
                         <p class="mt-1">Lagna {{ $c['lagna']['sign_name'] }} · Moon {{ $c['moon_sign']['name'] }} · {{ $c['nakshatra']['name'] }} {{ $c['nakshatra']['pada'] }}</p>
                         <div class="mt-2">@include('public.tools._chart', ['houses' => $c['houses'], 'label' => 'D1'])</div>
                         <details class="mt-2"><summary class="cursor-pointer">Planets & dasha</summary>
