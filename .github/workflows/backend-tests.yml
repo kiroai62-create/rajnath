@@ -1,0 +1,68 @@
+# Runs the backend test suite (PHPUnit, MariaDB) on every push to main and on demand.
+name: Backend tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['rajnath-main/backend/**', 'rajnath-main/engine/**', '.github/workflows/backend-tests.yml']
+
+concurrency:
+  group: backend-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  phpunit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: arj_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    defaults:
+      run:
+        working-directory: rajnath-main/backend
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USERNAME: root
+      DB_PASSWORD: root
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: bcmath, gd, intl, mbstring, pdo_mysql, zip, redis
+          coverage: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Swiss Ephemeris engine
+        working-directory: rajnath-main/engine
+        run: bash build.sh
+
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: npm ci && npm run build
+
+      - name: Prepare
+        run: |
+          cp .env.example .env
+          php artisan key:generate --force
+
+      - name: Run tests
+        run: php artisan test --compact 2>&1 | tee /tmp/phpunit.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phpunit-output
+          path: /tmp/phpunit.txt
