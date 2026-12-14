@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: android-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -70,12 +70,11 @@ jobs:
           flutter build apk --release --dart-define=API_BASE=https://astrorajnathjha.com/api/v1
           flutter build appbundle --release --dart-define=API_BASE=https://astrorajnathjha.com/api/v1
 
-      - name: Copy into android-release
+      - name: Collect the signed files
         id: out
         run: |
           VERSION=$(grep -E '^version:' pubspec.yaml | sed -E 's/version: *([0-9.]+).*/\1/')
-          OUT=../android-release
-          rm -f "$OUT"/astro-rajnath-jha-*-release.apk "$OUT"/astro-rajnath-jha-*-release.aab
+          OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
           cp build/app/outputs/flutter-apk/app-release.apk "$OUT/astro-rajnath-jha-$VERSION-release.apk"
           cp build/app/outputs/bundle/release/app-release.aab "$OUT/astro-rajnath-jha-$VERSION-release.aab"
           (cd "$OUT" && sha256sum astro-rajnath-jha-$VERSION-release.apk astro-rajnath-jha-$VERSION-release.aab > SHA256SUMS.txt)
@@ -89,17 +88,24 @@ jobs:
         with:
           name: astro-rajnath-jha-${{ steps.out.outputs.version }}
           path: |
-            rajnath-main/android-release/*.apk
-            rajnath-main/android-release/*.aab
+            ${{ runner.temp }}/out/*.apk
+            ${{ runner.temp }}/out/*.aab
 
       - name: Commit the signed app to main
-        working-directory: rajnath-main/android-release
+        working-directory: ${{ github.workspace }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A .
-          git commit -m "Signed Android app ${{ steps.out.outputs.version }} [skip ci]" || exit 0
-          # flutter pub get may touch pubspec.lock; only the signed files are published.
-          git -C "$GITHUB_WORKSPACE" checkout -- . && git -C "$GITHUB_WORKSPACE" clean -fdq -e rajnath-main/android-release
-          git pull --rebase origin main
-          git push origin HEAD:main
+          # Start from the newest main, so builds never conflict; only the signed files change.
+          git checkout -- . && git clean -fdq
+          for i in 1 2 3; do
+            git fetch -q origin main && git checkout -q -B publish origin/main
+            D=rajnath-main/android-release
+            rm -f $D/astro-rajnath-jha-*-release.apk $D/astro-rajnath-jha-*-release.aab
+            cp "$RUNNER_TEMP"/out/* $D/
+            git add -A $D
+            git commit -q -m "Signed Android app ${{ steps.out.outputs.version }} [skip ci]" || exit 0
+            git push origin publish:main && exit 0
+            sleep 5
+          done
+          exit 1

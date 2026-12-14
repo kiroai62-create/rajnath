@@ -87,7 +87,7 @@ class CustomerOpsController extends Controller
             $sections = PaymentPlan::previewSections(array_replace(array_fill_keys(array_keys(ReportJobs::sections($j->offering_slug)), ''), (array) $sections));
         }
 
-        return view('account.reports.show', ['j' => $j, 'title' => DB::table('offering_translations')->where('offering_id', $o->id)->where('locale', 'en')->value('title'),
+        return view('account.reports.show', ['j' => $j, 'title' => ($o ? DB::table('offering_translations')->where('offering_id', $o->id)->where('locale', 'en')->value('title') : null) ?? \Illuminate\Support\Str::headline($j->offering_slug),
             'order' => $order, 'due' => $due,
             'defs' => ReportJobs::sections($j->offering_slug), 'sections' => $sections, 'chart' => $j->chart ? json_decode($j->chart, true) : null,
             'subjects' => $j->subjects ? json_decode($j->subjects, true) : [], 'two' => ReportJobs::needsTwo($j->offering_slug),
