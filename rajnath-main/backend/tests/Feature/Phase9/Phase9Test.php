@@ -232,7 +232,8 @@ class Phase9Test extends TestCase
         [, $r] = app(Slots::class)->hold($u, $v->fresh(), '2026-11-03T04:30Z', null, null, 'n1');
         $this->capture($r['order']);
         $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'kind' => 'booking', 'title' => 'Booking confirmed']);
-        $this->assertDatabaseMissing('user_notifications', ['user_id' => $u->id, 'title' => 'Booking confirmed']); // booking sends its own confirmation
+        $this->assertSame(1, DB::table('user_notifications')->where('user_id', $u->id)->where('title', 'Booking confirmed')->count(), 'one confirmation, with the booking details');
+        $this->assertDatabaseMissing('user_notifications', ['user_id' => $u->id, 'title' => 'Booking received']); // nothing before payment
 
         Carbon::setTestNow('2026-11-02 05:00:00'); // 23.5 h before
         $this->assertSame(1, app(Slots::class)->sendReminders());

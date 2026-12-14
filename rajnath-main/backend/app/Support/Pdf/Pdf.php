@@ -37,12 +37,24 @@ class Pdf
         }
         try {
             file_put_contents($dir.'/in.html', $html);
-            $p = new Process([$bin, '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-zygote', '--single-process',
+            $common = ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
                 '--disable-extensions', '--disable-background-networking', '--disable-sync', '--no-first-run', '--hide-scrollbars',
-                '--user-data-dir='.$dir.'/profile', '--no-pdf-header-footer', '--print-to-pdf='.$dir.'/out.pdf', 'file://'.$dir.'/in.html'],
-                null, ['HOME' => $dir], null, (float) config('pdf.timeout'));
-            $p->run();
-            $pdf = is_file($dir.'/out.pdf') ? (string) file_get_contents($dir.'/out.pdf') : '';
+                '--user-data-dir='.$dir.'/profile', '--no-pdf-header-footer', '--print-to-pdf='.$dir.'/out.pdf', 'file://'.$dir.'/in.html'];
+            // Single-process mode saves memory on a small server; newer Chrome builds may crash in it, so a crash
+            // is retried once in the normal mode.
+            $pdf = '';
+            foreach ([['--no-zygote', '--single-process'], []] as $extra) {
+                $p = new Process([$bin, ...$extra, ...$common], null, ['HOME' => $dir], null, (float) config('pdf.timeout'));
+                try {
+                    $p->run();
+                } catch (\Symfony\Component\Process\Exception\RuntimeException) {
+                    continue;
+                }
+                $pdf = is_file($dir.'/out.pdf') ? (string) file_get_contents($dir.'/out.pdf') : '';
+                if (str_starts_with($pdf, '%PDF')) {
+                    break;
+                }
+            }
             if (! str_starts_with($pdf, '%PDF')) {
                 throw new RuntimeException('PDF printing failed: '.mb_substr(trim($p->getErrorOutput()), -300));
             }

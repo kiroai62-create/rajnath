@@ -58,9 +58,10 @@ jobs:
           cp .env.example .env
           php artisan key:generate --force
 
-      - name: Chromium for PDF tests
+      - name: Chrome headless shell for PDF tests
         run: |
-          B=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)
+          cd "$RUNNER_TEMP" && npx -y @puppeteer/browsers install chrome-headless-shell@stable > chs.txt
+          B=$(awk '{print $2}' chs.txt | tail -1)
           echo "PDF_CHROME_BINARY=$B" >> "$GITHUB_ENV"
 
       - name: Run tests
