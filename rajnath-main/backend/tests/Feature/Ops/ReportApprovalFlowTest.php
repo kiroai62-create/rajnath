@@ -22,7 +22,7 @@ class ReportApprovalFlowTest extends TestCase
             'payable_minor' => 100000, 'wallet_applied_minor' => 0, 'currency' => 'INR', 'idempotency_key' => 'k'.Str::random(8), 'paid_at' => now(),
             'snapshot' => json_encode(['offering' => ['slug' => 'career-report', 'title' => 'Career Report', 'family' => 'report'], 'variant' => ['name' => 'PDF']]), 'created_at' => now(), 'updated_at' => now()]);
         DB::table('report_jobs')->insert(['ref' => (string) Str::ulid(), 'user_id' => $u->id, 'order_id' => $orderId, 'offering_slug' => 'career-report', 'status' => 'in_preparation',
-            'chart' => json_encode(['charts' => []]), 'subjects' => json_encode([['name' => 'Ravi']]), 'language' => 'en', 'ai_drafted_at' => now(),
+            'chart' => json_encode(['charts' => []]), 'subjects' => json_encode([['name' => 'Ravi', 'birth_date' => '1990-05-14', 'birth_time' => '10:30', 'place' => ['label' => 'Patna, Bihar, India']]]), 'language' => 'en', 'ai_drafted_at' => now(),
             'sections' => json_encode(['tenth' => str_repeat('Tenth house text. ', 20), 'strengths' => str_repeat('Strengths text. ', 20)]), 'created_at' => now(), 'updated_at' => now()]);
 
         return DB::table('report_jobs')->where('order_id', $orderId)->first();
