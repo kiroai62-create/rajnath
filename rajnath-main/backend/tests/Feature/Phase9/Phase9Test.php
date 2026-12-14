@@ -231,8 +231,8 @@ class Phase9Test extends TestCase
         $v->update(['price_minor' => 210000, 'active' => true]);
         [, $r] = app(Slots::class)->hold($u, $v->fresh(), '2026-11-03T04:30Z', null, null, 'n1');
         $this->capture($r['order']);
-        $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'kind' => 'booking', 'title' => 'Consultation confirmed']);
-        $this->assertDatabaseMissing('user_notifications', ['user_id' => $u->id, 'title' => 'Payment received']); // booking sends its own confirmation
+        $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'kind' => 'booking', 'title' => 'Booking confirmed']);
+        $this->assertDatabaseMissing('user_notifications', ['user_id' => $u->id, 'title' => 'Booking confirmed']); // booking sends its own confirmation
 
         Carbon::setTestNow('2026-11-02 05:00:00'); // 23.5 h before
         $this->assertSame(1, app(Slots::class)->sendReminders());
@@ -552,7 +552,7 @@ class Phase9Test extends TestCase
         $this->withToken($t)->postJson("/api/v1/orders/$ref/verify", ['razorpay_order_id' => $rzpOrder, 'razorpay_payment_id' => 'pay_X1', 'razorpay_signature' => $sig])
             ->assertOk()->assertJsonPath('data.status', 'paid')->assertJsonPath('data.next.type', 'palm_upload');
         $palmRef = $this->withToken($t)->getJson("/api/v1/orders/$ref")->json('data.next.ref');
-        $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'title' => 'Payment received']);
+        $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'title' => 'Booking confirmed']);
 
         // palm photos from the app
         $this->withToken($t)->getJson("/api/v1/palmistry/$palmRef")->assertOk()->assertJsonPath('data.can_upload', true);

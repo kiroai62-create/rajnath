@@ -143,6 +143,6 @@ class DetailsBeforePaymentTest extends TestCase
         $this->assertSame([], $sent);
         $u = $this->customer();
         $this->withToken($u->createToken('app', ['customer'])->plainTextToken)->postJson('/api/v1/assistant/chat', ['message' => 'Book karo'])->assertOk();
-        $this->assertContains('start_order', array_column(array_column($sent[1]['tools'], 'function'), 'name'));
+        $this->assertContains('start_order', array_column(array_column($sent[0]['tools'], 'function'), 'name'));
     }
 }

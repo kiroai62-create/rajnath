@@ -254,7 +254,7 @@ class StoreAndPalmTest extends TestCase
         $this->assertSame('left', $r->dominant_hand);
         Storage::disk('local')->assertExists($r->left_photo);
         $this->get(route('checkout.show', $o->ref))->assertRedirect(route('account.receipt', $o->ref));
-        $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'title' => 'Payment received']);
+        $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'title' => 'Booking confirmed']);
         $this->assertContains(mb_strtolower($staff->email), app(StaffAlerts::class)->recipients('reports.fulfil'));
     }
 

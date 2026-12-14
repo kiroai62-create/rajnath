@@ -113,8 +113,9 @@ class PujaRequestTest extends TestCase
 
         $owner = $this->makeStaff(['owner']);
         $this->asStaff($owner)->put(route('admin.puja-requests.settings'), ['types' => "Tulsi Vivah\nRudrabhishek", 'intro' => 'Hello', 'open' => '1'])->assertRedirect();
-        $this->get(route('puja-request.create'))->assertSee('<option value="Tulsi Vivah"', false)->assertDontSee('<option value="Lakshmi Puja"', false);
+        $customer = User::factory()->create();
+        $this->actingAs($customer)->get(route('puja-request.create'))->assertSee('<option value="Tulsi Vivah"', false)->assertDontSee('<option value="Lakshmi Puja"', false);
         $this->asStaff($owner)->put(route('admin.puja-requests.settings'), ['types' => 'Rudrabhishek', 'open' => '0'])->assertRedirect();
-        $this->get(route('puja-request.create'))->assertSee('Puja requests are paused');
+        $this->actingAs($customer)->get(route('puja-request.create'))->assertSee('Puja requests are paused');
     }
 }

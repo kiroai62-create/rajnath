@@ -60,7 +60,7 @@ jobs:
 
       - name: Chromium for PDF tests
         run: |
-          B=$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)
+          B=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)
           echo "PDF_CHROME_BINARY=$B" >> "$GITHUB_ENV"
 
       - name: Run tests
