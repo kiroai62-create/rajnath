@@ -39,7 +39,7 @@ class ReportApprovalFlowTest extends TestCase
         $this->assertDatabaseMissing('user_notifications', ['user_id' => $u->id, 'title' => 'Your report is ready']);
 
         $staff = $this->makeStaff(['owner']);
-        $this->asStaff($staff)->get(route('admin.ops.report', $j->ref))->assertOk()->assertSee(ReportJobs::NOTE_TITLE)->assertSee('Rewrite with AI', false);
+        $this->asStaff($staff)->get(route('admin.ops.report', $j->ref))->assertOk()->assertSee(ReportJobs::NOTE_TITLE)->assertSee('Approve &amp; send', false);
         $this->asStaff($staff)->post(route('admin.ops.report.save', $j->ref), ['action' => 'complete', 'sections' => [
             ReportJobs::NOTE => 'Ravi ji, keep faith; Saturn supports you from March.', 'tenth' => str_repeat('Tenth house text. ', 20), 'strengths' => str_repeat('Strengths text. ', 20),
         ]])->assertRedirect();
