@@ -9,6 +9,7 @@
                     'Mode' => $e->mode ? (\App\Models\OfferingVariant::MODES[$e->mode] ?? $e->mode) : 'No preference',
                     'Language' => $e->language ?? '—', 'Preferred date' => $e->preferred_date?->format('d M Y') ?? '—',
                     'Birth details' => $e->birth_date ? $e->birth_date->format('d M Y').($e->birth_time ? ' '.substr($e->birth_time, 0, 5) : '').($e->birth_place ? ', '.$e->birth_place : '') : '—',
+                    'Source' => $e->sourceLabel().($e->source_ref ? ' · lead '.$e->source_ref : ''),
                     'Account' => $e->user_id ? 'Signed-in customer (OTP verified)' : (str_starts_with((string) $e->message, '[WhatsApp]') ? 'WhatsApp' : 'Not signed in'), 'Reference' => $e->ref,
                 ] as $k => $v)
                     <div><dt class="text-ink-600">{{ $k }}</dt><dd class="mt-0.5 font-medium break-words">{{ $v }}</dd></div>

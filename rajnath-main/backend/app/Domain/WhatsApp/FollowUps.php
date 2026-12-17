@@ -52,6 +52,26 @@ class FollowUps
         }
     }
 
+    /**
+     * A lead from Justdial, a phone call or a walk-in: greet them on WhatsApp and offer help and booking there.
+     * They gave their number to us for this enquiry, so one message is sent even without an account.
+     */
+    public function lead(Enquiry $e, string $sourceLabel): void
+    {
+        if (! $this->on()) {
+            return;
+        }
+        $service = $e->offering?->t('en')?->title;
+        $contact = $this->inbox->contact($e->phone_e164, $e->name);
+        DB::table('whatsapp_contacts')->where('id', $contact->id)->update([
+            'pending' => json_encode(['type' => 'enquiry', 'ref' => $e->ref, 'label' => 'the '.$sourceLabel.' enquiry'.($service ? ' about '.$service : ''), 'fields' => ['question', 'preferred_date']]),
+            'collected' => json_encode(['name' => $e->name], JSON_UNESCAPED_UNICODE), 'bot_paused' => false, 'updated_at' => now(),
+        ]);
+        $brand = config('brand')['brand.name'];
+        $this->gateway->send($e->phone_e164, "Namaste {$e->name} 🙏\nThank you for your enquiry".($sourceLabel === 'Justdial' ? ' on Justdial' : '').($service ? " about *{$service}*" : '').". This is {$brand}'s assistant."
+            ."\nTell me what you need help with — I can explain our services and prices and book a consultation or report for you right here on WhatsApp. You can also see everything at ".route('services.index'), 'system', true, 'lead_'.mb_substr(strtolower($sourceLabel), 0, 10));
+    }
+
     /** Reminds customers whose booking is still unpaid 30–90 minutes after they started it (once per order). */
     public function unpaidBookings(): int
     {

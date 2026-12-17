@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Domain\WhatsApp\LeadIntake;
 use App\Http\Controllers\Controller;
 use App\Models\Enquiry;
 use App\Support\Audit\AuditLogger;
@@ -17,11 +18,28 @@ class EnquiryController extends Controller
     {
         $this->authorize('bookings.view');
         $status = (string) $request->query('status', 'new');
+        $source = (string) $request->query('source', '');
         $list = Enquiry::with('offering.translations')
             ->when($status !== 'all', fn ($q) => $q->where('status', $status))
+            ->when(isset(LeadIntake::SOURCES[$source]), fn ($q) => $q->where('source', $source))
             ->latest()->paginate(30)->withQueryString();
 
-        return view('admin.enquiries.index', ['list' => $list, 'status' => $status, 'counts' => Enquiry::selectRaw('status, count(*) c')->groupBy('status')->pluck('c', 'status')]);
+        return view('admin.enquiries.index', ['list' => $list, 'status' => $status, 'source' => $source, 'sources' => LeadIntake::SOURCES,
+            'bySource' => Enquiry::where('created_at', '>=', now()->subDays(30))->selectRaw('source, count(*) c')->groupBy('source')->pluck('c', 'source'), 'counts' => Enquiry::selectRaw('status, count(*) c')->groupBy('status')->pluck('c', 'status')]);
+    }
+
+    /** A lead from Justdial, a phone call or a walk-in, typed in by the team; the AI greets them on WhatsApp. */
+    public function addLead(Request $request, LeadIntake $leads): RedirectResponse
+    {
+        $this->authorize('bookings.manage');
+        $d = $request->validate(['source' => ['required', Rule::in(['justdial', 'phone', 'walk_in', 'whatsapp', 'other'])], 'name' => ['required', 'string', 'max:120'],
+            'phone' => ['required', 'string', 'max:24'], 'category' => ['nullable', 'string', 'max:160'], 'message' => ['nullable', 'string', 'max:1000'], 'lead_id' => ['nullable', 'string', 'max:80']]);
+        $e = $leads->add($d['source'], $d, $request->user()->id);
+        if (! $e) {
+            return back()->withErrors(['phone' => 'Enter a valid mobile number.'])->withInput();
+        }
+
+        return redirect()->route('admin.enquiries.show', $e)->with('status', 'Lead added.'.($leads->autoWhatsApp() ? ' The AI has greeted them on WhatsApp (if WhatsApp is connected).' : ''));
     }
 
     public function show(Enquiry $enquiry, AuditLogger $audit): View

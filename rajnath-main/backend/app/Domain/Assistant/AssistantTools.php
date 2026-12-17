@@ -43,7 +43,18 @@ class AssistantTools
     /** Buttons shown under the reply (label, url, and for the app a typed target). */
     public array $actions = [];
 
+    /** WhatsApp: finds or creates the customer's account (verified by their WhatsApp number) when they book. */
+    public ?\Closure $userResolver = null;
+
+    /** WhatsApp: turns an account page (checkout, details form) into a link that signs the customer in. */
+    public ?\Closure $linkWrapper = null;
+
     public function __construct(private ?User $user, private string $channel) {}
+
+    private function link(string $url): string
+    {
+        return $this->linkWrapper && $this->user ? (string) ($this->linkWrapper)($this->user, $url) : $url;
+    }
 
     /** @return list<array<string, mixed>> */
     public static function definitions(bool $signedIn, bool $webSearch): array
@@ -113,14 +124,21 @@ class AssistantTools
             'web_search' => app(AiProviders::class)->webSearch((string) ($a['query'] ?? '')) ?? ['error' => 'Web search is not available.'],
             'my_birth_profiles' => $this->needUser() ?? $this->birthProfiles(),
             'my_activity' => $this->needUser() ?? $this->activity(),
-            'book_consultation' => $this->needUser() ?? $this->book((string) ($a['option_ref'] ?? ''), (string) ($a['start'] ?? ''), $a['birth_profile_ref'] ?? null, $a['topic'] ?? null),
-            'start_order' => $this->needUser() ?? $this->startOrder((string) ($a['option_ref'] ?? '')),
+            'book_consultation' => $this->needUser(true) ?? $this->book((string) ($a['option_ref'] ?? ''), (string) ($a['start'] ?? ''), $a['birth_profile_ref'] ?? null, $a['topic'] ?? null),
+            'start_order' => $this->needUser(true) ?? $this->startOrder((string) ($a['option_ref'] ?? '')),
             default => ['error' => 'Unknown tool.'],
         };
     }
 
-    private function needUser(): ?array
+    private function needUser(bool $create = false): ?array
     {
+        if (! $this->user && $create && $this->userResolver) {
+            $this->user = ($this->userResolver)();
+        }
+        if (! $this->user && $this->userResolver) {
+            return ['note' => 'No bookings yet for this WhatsApp number.'];
+        }
+
         return $this->user ? null : ['error' => 'The visitor is not signed in. Ask them to sign in (top right, with a one-time code) and then continue.'];
     }
 
@@ -179,9 +197,9 @@ class AssistantTools
             return ['error' => 'This option is not booked by time. Use start_order instead.'];
         }
         if (Practitioners::TIER_OFFERINGS[$v->offering->slug] ?? null) {
-            $this->actions[] = ['label' => 'Choose an astrologer and time', 'url' => route('account.book', $v->ref), 'type' => 'service', 'slug' => $v->offering->slug];
+            $this->actions[] = ['label' => 'Choose an astrologer and time', 'url' => $this->link(route('account.book', $v->ref)), 'type' => 'service', 'slug' => $v->offering->slug];
 
-            return ['note' => 'For team astrologers the customer picks the astrologer on the booking page.', 'link' => route('account.book', $v->ref)];
+            return ['note' => 'For team astrologers the customer picks the astrologer on the booking page.', 'link' => $this->link(route('account.book', $v->ref))];
         }
         $days = app(Slots::class)->available((int) $v->duration_min, 21, 0);
         $fromDate = $from && preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) ? $from : now(Slots::TZ)->toDateString();
@@ -422,7 +440,7 @@ class AssistantTools
 
     private function payAction(object $order): array
     {
-        $url = route('checkout.show', $order->ref);
+        $url = $this->link(route('checkout.show', $order->ref));
         $this->actions[] = ['label' => 'Pay securely '.Money::format((int) $order->payable_minor), 'url' => $url, 'type' => 'pay', 'order_ref' => $order->ref];
 
         return ['order_ref' => $order->ref, 'amount_to_pay' => Money::format((int) $order->payable_minor), 'status' => $order->status, 'pay_link' => $url,
@@ -436,7 +454,7 @@ class AssistantTools
             return ['error' => 'This option is not booked by time.'];
         }
         if (Practitioners::TIER_OFFERINGS[$v->offering->slug] ?? null) {
-            return ['error' => 'Team astrologer bookings are made on the booking page.', 'link' => route('account.book', $v->ref)];
+            return ['error' => 'Team astrologer bookings are made on the booking page.', 'link' => $this->link(route('account.book', $v->ref))];
         }
         $profile = $profileRef ? BirthProfile::where('user_id', $this->user->id)->where('ref', $profileRef)->value('id') : null;
         try {
@@ -460,9 +478,10 @@ class AssistantTools
         if ($kind = ServiceDetails::kind($v)) {
             // Details (palm photos, sankalp, birth details, visit address) are filled in before paying.
             $what = ['palm' => 'upload the two palm photos', 'puja' => 'add the names and gotra for the sankalp', 'report' => 'choose the birth details', 'question' => 'write the question', 'visit' => 'add the address and preferred date'][$kind];
-            $this->actions[] = ['label' => 'Fill details and pay '.Money::format((int) $v->price_minor), 'url' => route('checkout.details', $v->ref), 'type' => 'details', 'slug' => $v->offering->slug, 'option_ref' => $v->ref];
+            $url = $this->link(route('checkout.details', $v->ref));
+            $this->actions[] = ['label' => 'Fill details and pay '.Money::format((int) $v->price_minor), 'url' => $url, 'type' => 'details', 'slug' => $v->offering->slug, 'option_ref' => $v->ref];
 
-            return ['next' => "The customer must tap the button below the reply to $what and then pay ".Money::format((int) $v->price_minor).'. Nothing is charged before that.'];
+            return ['link' => $url, 'next' => "The customer must tap the button below the reply to $what and then pay ".Money::format((int) $v->price_minor).'. Nothing is charged before that.'];
         }
         try {
             $r = app(Checkout::class)->startServiceOrder($this->user, $v, false, 'ai:'.Str::ulid());

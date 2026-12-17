@@ -36,7 +36,12 @@ class WebSidecar
             $state = in_array($s['state'] ?? '', ['open', 'qr', 'connecting', 'closed'], true) ? $s['state'] : 'connecting';
             $qr = isset($s['qr']) && is_string($s['qr']) && str_starts_with($s['qr'], 'data:image/png;base64,') ? $s['qr'] : null;
 
-            return ['state' => $state, 'qr' => $qr, 'me' => isset($s['me']) ? WhatsAppConfig::e164((string) $s['me']) : null];
+            $w = is_array($s['webhook'] ?? null) ? $s['webhook'] : [];
+
+            return ['state' => $state, 'qr' => $qr, 'me' => isset($s['me']) ? WhatsAppConfig::e164((string) $s['me']) : null,
+                'webhook' => ['ok' => $w['ok'] ?? null, 'status' => isset($w['status']) ? (int) $w['status'] : null, 'at' => isset($w['at']) ? mb_substr((string) $w['at'], 0, 30) : null,
+                    'error' => isset($w['error']) ? mb_substr(strip_tags((string) $w['error']), 0, 200) : null,
+                    'received' => (int) ($w['received'] ?? 0), 'replied' => (int) ($w['replied'] ?? 0), 'failed' => (int) ($w['failed'] ?? 0)]];
         } catch (Throwable $e) {
             return ['state' => 'unreachable', 'error' => 'The WhatsApp service is not running (start it with deploy/deploy.sh).'];
         }

@@ -41,15 +41,29 @@ class WhatsAppBot
     public function __construct(private WhatsAppConfig $cfg, private WhatsAppGateway $gateway, private WhatsAppInbox $inbox, private AiProviders $ai, private AuditLogger $audit) {}
 
     /** Handles one stored incoming message: replies (unless the bot is off or paused for this chat). */
+    /** Queue path (Cloud API): works out the reply and sends it. */
     public function handle(int $messageId): void
+    {
+        $reply = $this->respond($messageId);
+        $msg = DB::table('whatsapp_messages')->find($messageId);
+        if ($reply !== null && $msg) {
+            $this->gateway->sendToContact(DB::table('whatsapp_contacts')->find($msg->contact_id), $reply, 'bot', false, 'bot_reply', $this->cfg->replyDelayMs());
+        }
+    }
+
+    /**
+     * The reply to one stored incoming message, or null when nothing should be sent (bot off or paused for this
+     * chat, daily cap reached). Never empty: when no answer is found a polite holding reply is given.
+     */
+    public function respond(int $messageId): ?string
     {
         $msg = DB::table('whatsapp_messages')->find($messageId);
         $contact = $msg ? DB::table('whatsapp_contacts')->find($msg->contact_id) : null;
         if (! $msg || ! $contact || $msg->direction !== 'in') {
-            return;
+            return null;
         }
         if (! $this->cfg->botEnabled() || $contact->bot_paused) {
-            return;
+            return null;
         }
         if (($contact->status ?? 'open') === 'resolved') {
             DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['status' => 'open']);   // a new message reopens the chat
@@ -58,12 +72,10 @@ class WhatsAppBot
         if ($repliesToday >= self::DAILY_REPLIES) {
             DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['needs_person' => true]);
 
-            return;
+            return null;
         }
         if (preg_match('/^\s*(stop|unsubscribe|band karo|बंद)\s*$/iu', $msg->body)) {
-            $this->optOut($contact);
-
-            return;
+            return $this->optOut($contact);
         }
         $reply = $this->reply($contact, $msg);
         if (trim($reply) === '') {
@@ -71,17 +83,19 @@ class WhatsAppBot
             $reply = 'Namaste 🙏 Thank you for your message. Our team will reply to you shortly. Meanwhile you can see all services and book here: '.route('services.index');
             $this->flag($contact, 'No automatic answer was found.');
         }
-        $this->gateway->sendToContact(DB::table('whatsapp_contacts')->find($contact->id), $reply, 'bot', false, 'bot_reply', $this->cfg->replyDelayMs());
+
+        return $reply;
     }
 
     /** "STOP": no more WhatsApp updates for the linked account. */
-    private function optOut(object $contact): void
+    private function optOut(object $contact): string
     {
         if ($contact->user_id) {
             DB::table('consents')->where('user_id', $contact->user_id)->where('type', 'whatsapp_updates')->whereNull('withdrawn_at')->update(['withdrawn_at' => now()]);
         }
         DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => null, 'updated_at' => now()]);
-        $this->gateway->sendToContact($contact, 'You will not get WhatsApp updates from us any more. You can still message us here at any time. 🙏', 'bot');
+
+        return 'You will not get WhatsApp updates from us any more. You can still message us here at any time. 🙏';
     }
 
     private function reply(object $contact, object $msg): string
@@ -106,9 +120,22 @@ class WhatsAppBot
         try {
             // Live tools (services and prices, Rashifal, Panchang, muhurat, festivals, calculators, policies) so every
             // question about the website gets a real answer. Booking and account tools stay off on WhatsApp.
-            $tools = new AssistantTools(null, 'whatsapp');
-            [, , $text] = $this->ai->withPurpose('whatsapp')->completeWithTools($messages, AssistantTools::definitions(false, (bool) app(\App\Support\Settings\SettingsRepository::class)->get('ai.web_search', true)),
-                fn ($name, $args) => $tools->run($name, $args), 5, 45);
+            // A number that WhatsApp itself gave us may book: the account is found or made when they book,
+            // and the payment / details links sign them in. Hidden-number chats are sent to the website.
+            $canBook = $contact->phone_verified && $contact->phone_e164 && (! $user || ! $user->isStaff());
+            $tools = new AssistantTools($canBook ? $user : null, 'whatsapp');
+            if ($canBook) {
+                $tools->userResolver = fn () => $this->accountFor(DB::table('whatsapp_contacts')->find($contact->id));
+                $tools->linkWrapper = fn (User $u, string $url) => WhatsAppLink::to($u, $url);
+            }
+            [, , $text] = $this->ai->withPurpose('whatsapp')->completeWithTools($messages, AssistantTools::definitions($canBook, (bool) app(\App\Support\Settings\SettingsRepository::class)->get('ai.web_search', true)),
+                fn ($name, $args) => $tools->run($name, $args), 6, 50);
+            // The payment or details link must reach the customer even if the AI forgot to write it.
+            foreach (collect($tools->actions)->whereIn('type', ['pay', 'details'])->unique('url') as $a) {
+                if (! str_contains($text, (string) $a['url'])) {
+                    $text .= "\n\n".$a['label'].': '.$a['url'];
+                }
+            }
         } catch (Throwable $e) {
             report($e);
             $this->flag($contact, 'AI did not answer: '.mb_substr($e->getMessage(), 0, 120));
@@ -126,7 +153,11 @@ class WhatsAppBot
         $p .= "\n\nYOU ARE NOW REPLYING ON WHATSAPP to ".($contact->name ?: 'a customer').' ('.($contact->phone_e164 ?: 'number not shared yet').').'
             .($user ? ' This number belongs to the signed-up customer '.$user->name.'.' : ' This number has no account on the website yet.')
             ."\nWhatsApp rules: reply in the customer's language (Hindi, Hinglish or English); at most 120 words; plain text, *bold* only for one or two key words; no markdown links or tables — write full web addresses like $site/services/<slug>. "
-            ."Booking, payment and reports happen on the website or app: give the exact page ($site/services/<slug>, $site/account/sign-in). Services other than Acharya Ji's own consultation are booked with a small advance (usually 5%) and the balance is paid after the work; Acharya Ji's consultation is paid in full. "
+            .($contact->phone_verified && $contact->phone_e164
+                ? 'The customer CAN BOOK RIGHT HERE ON WHATSAPP: find the service (search_services, service_details), tell them the options and prices, for calls check free_times; '
+                  .'when they clearly confirm the option (and date/time for a call), and agree to our terms ('.$site.'/terms), call book_consultation or start_order and send the link from the result exactly as given (it opens their payment page already signed in). Never invent links or prices. '
+                : "Booking, payment and reports happen on the website or app: give the exact page ($site/services/<slug>, $site/account/sign-in). ")
+            ."Services other than Acharya Ji's own consultation are booked with a small advance (usually 5%) and the balance is paid after the work; live consultations are paid in full. "
             .'Never ask for card, UPI PIN, OTP or passwords; never promise outcomes. If the customer is upset, asks for a person, or you cannot help, add [HANDOFF] at the very end.';
         if (! empty($contact->notes)) {
             $p .= "\n\nNotes from our team about this customer (use them, never quote them): ".mb_substr((string) $contact->notes, 0, 2000);
@@ -144,6 +175,30 @@ class WhatsAppBot
             .'[[ENQUIRY:{"service":"<service slug from the list, or short text>","summary":"<one-line summary of their need>"}]]. These tags are removed before the customer sees the reply.';
 
         return $p;
+    }
+
+    /** The customer account of a WhatsApp number (verified by WhatsApp), made on the first booking. */
+    private function accountFor(object $contact): ?User
+    {
+        if (! $contact->phone_verified || ! $contact->phone_e164) {
+            return null;
+        }
+        $u = User::query()->where('phone_e164', $contact->phone_e164)->first();
+        if ($u) {
+            return $u->isStaff() || ! $u->isActive() ? null : $u;
+        }
+        $collected = $contact->collected ? (json_decode($contact->collected, true) ?: []) : [];
+        $u = new User(['name' => mb_substr((string) ($collected['name'] ?? $contact->name ?? 'Customer'), 0, 120)]);
+        $u->kind = User::KIND_CUSTOMER;
+        $u->phone_e164 = $contact->phone_e164;
+        $u->phone_verified_at = now();
+        $u->signup_channel = 'wa';
+        $u->save();
+        DB::table('consents')->insert(['user_id' => $u->id, 'type' => 'whatsapp_updates', 'version' => '2026-12-03', 'granted_at' => now(), 'ip' => null]);
+        DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['user_id' => $u->id, 'updated_at' => now()]);
+        $this->audit->record('customer.registered', $u, ['channel' => 'whatsapp'], $u);
+
+        return $u;
     }
 
     /** Reads the [[SAVE]] / [[ENQUIRY]] / [HANDOFF] tags, stores them and returns the clean reply. */
@@ -249,7 +304,7 @@ class WhatsAppBot
             'birth_date' => $collected['birth_date'] ?? null, 'birth_time' => $collected['birth_time'] ?? null, 'birth_place' => $collected['birth_place'] ?? null,
             'message' => trim('[WhatsApp] '.($offering ? '' : ($slug !== '' ? 'Service: '.mb_substr($slug, 0, 120).'. ' : '')).$summary),
         ]);
-        $e->forceFill(['whatsapp_answers' => json_encode($collected, JSON_UNESCAPED_UNICODE)])->save();
+        $e->forceFill(['whatsapp_answers' => json_encode($collected, JSON_UNESCAPED_UNICODE), 'source' => 'whatsapp'])->save();
         $this->audit->record('enquiry.created', $e, ['via' => 'whatsapp'], null, 'whatsapp');
         app(StaffAlerts::class)->send('bookings.view', 'New WhatsApp enquiry', ($e->name).' ('.$contact->phone_e164.') on WhatsApp: '.($offering?->t('en')?->title ?? $slug).'. '.$summary, route('admin.enquiries.show', $e));
         $fields = array_values(array_diff(['name', 'birth_date', 'birth_time', 'birth_place', 'preferred_date'], array_keys($collected)));

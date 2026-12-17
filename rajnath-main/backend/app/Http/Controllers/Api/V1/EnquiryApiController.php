@@ -39,6 +39,7 @@ class EnquiryApiController extends Controller
             'name' => $d['name'], 'phone_e164' => $phone, 'email' => $d['email'] ?? null, 'mode' => $d['mode'] ?? null,
             'language' => $d['language'] ?? null, 'preferred_date' => $d['preferred_date'] ?? null, 'message' => $d['message'] ?? null, 'ip' => $request->ip(),
         ]);
+        $e->forceFill(['source' => 'app'])->save();
         $audit->record('enquiry.created', $e, ['via' => 'api'], $user, $user ? null : 'guest');
         app(StaffAlerts::class)->send('customers.view', 'Enquiry from '.$d['name'], $d['name'].' ('.$phone.') sent a request from the app'.(isset($d['offering']) ? ' for '.$d['offering'] : '').'. '.mb_substr((string) ($d['message'] ?? ''), 0, 300), route('admin.enquiries.index'));
         if ($user) {

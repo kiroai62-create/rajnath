@@ -61,12 +61,73 @@ class AiProviders
     public function __construct(private SettingsRepository $settings) {}
 
     /** Same providers, with the purpose shown in the usage log. */
+    /** Jobs the owner can give their own AI (Admin › AI assistant › "Which AI for which job"). */
+    public const JOBS = [
+        'report' => 'Reports (Kundli, Varshphal and all written reports)',
+        'palm' => 'Palmistry readings from photos (needs a model that reads images)',
+        'whatsapp' => 'WhatsApp replies and bookings',
+        'chat' => 'Website chat',
+        'chat_app' => 'App chat',
+        'rashifal' => 'Rashifal',
+        'translate' => 'Website translation',
+        'general' => 'Admin writing help, product and gallery text',
+    ];
+
+    /** Provider tried first (null = the normal order) and an optional model for it. */
+    private ?string $preferred = null;
+
+    private ?string $preferredModel = null;
+
+    /** True once a provider was chosen for these calls (by the job's setting or by prefer()). */
+    private bool $routed = false;
+
+    /** Applies the owner's choice for the current job once (callers that never set a purpose use "general"). */
+    private function route(): void
+    {
+        if (! $this->routed) {
+            $this->routed = true;
+            $p = (string) $this->settings->get('ai.route.'.$this->purpose);
+            $this->preferred = $p !== '' && isset($this->providers()[$p]) ? $p : null;
+            $this->preferredModel = $this->preferred ? (((string) $this->settings->get('ai.route.'.$this->purpose.'.model')) ?: null) : null;
+        }
+    }
+
     public function withPurpose(string $purpose): static
     {
         $c = clone $this;
         $c->purpose = preg_replace('/[^a-z_]/', '', strtolower($purpose)) ?: 'general';
+        if (! $this->routed || $this->preferred === null) {
+            $c->routed = false;   // the owner's choice for this job, unless the caller already chose one
+        }
 
         return $c;
+    }
+
+    /**
+     * Use this provider first (and optionally this model on it). The others stay as automatic fallbacks, so a
+     * limit or an outage never stops the work. Null or an unknown provider = the normal order.
+     */
+    public function prefer(?string $provider, ?string $model = null): static
+    {
+        $c = clone $this;
+        $c->preferred = $provider !== null && $provider !== '' && isset($this->providers()[$provider]) ? $provider : null;
+        $c->preferredModel = $c->preferred && $model !== null && preg_match('/^[A-Za-z0-9@\/._:\-]{1,100}$/', $model) ? $model : null;
+        $c->routed = $c->preferred !== null;   // an explicit choice wins; "automatic" still follows the job setting
+
+        return $c;
+    }
+
+    public function preferred(): ?string
+    {
+        $this->route();
+
+        return $this->preferred;
+    }
+
+    /** @return array<string, string> enabled and complete providers, id => label (for "use this AI" menus) */
+    public function choices(): array
+    {
+        return collect($this->enabledOrder())->mapWithKeys(fn ($p) => [$p => $this->label($p).' · '.$this->model($p)])->all();
     }
 
     /**
@@ -121,6 +182,11 @@ class AiProviders
 
     public function model(string $p): string
     {
+        $this->route();
+        if ($p === $this->preferred && $this->preferredModel) {
+            return $this->preferredModel;
+        }
+
         return (string) ($this->settings->get("ai.$p.model") ?: ($this->providers()[$p]['model'] ?? ''));
     }
 
@@ -156,10 +222,12 @@ class AiProviders
      */
     public function order(): array
     {
+        $this->route();
         $all = array_values(array_filter($this->enabledOrder(), fn ($p) => ! $this->overDailyLimit($p)));
         $ready = array_values(array_filter($all, fn ($p) => $this->readyKeys($p) !== []));
+        $first = $this->preferred && in_array($this->preferred, $all, true) ? [$this->preferred] : [];
 
-        return array_values(array_unique(array_merge($ready, $all)));
+        return array_values(array_unique(array_merge($first, $ready, $all)));
     }
 
     public function available(): bool

@@ -43,9 +43,17 @@
                 @if ($due > 0)<p class="text-right text-xs text-ink-600">The customer sees a preview and pays the balance of {{ \App\Support\Money::format($due) }} to download the full PDF.</p>@endif
             @elseif ($j->approved_at ?? null)<p class="text-sm text-ink-600">Approved {{ \Illuminate\Support\Carbon::parse($j->approved_at)->tz('Asia/Kolkata')->format('d M Y, g:i A') }}.</p>@endif
         </form>
-        <form method="POST" action="{{ route('admin.ops.report.ai.section', $j->ref) }}" id="ai-section" class="hidden">@csrf</form>
+        <form method="POST" action="{{ route('admin.ops.report.ai.section', $j->ref) }}" id="ai-section" class="hidden">@csrf<input type="hidden" name="provider" value="" data-ai-mirror></form>
         @if ($j->status === 'in_preparation' && $aiReady && $chart)
-            <form method="POST" action="{{ route('admin.ops.report.ai', $j->ref) }}" class="xl:col-start-2" onsubmit="return confirm('Replace the current text with a new AI draft?')">@csrf<button class="btn-outline">{{ ($j->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI now' }}</button></form>
+            <div class="xl:col-start-2 flex flex-wrap items-end gap-3">
+                <label class="text-sm">AI to use
+                    <select name="provider" form="ai-whole" class="input min-h-10" x-data="aiMirror" @change="mirror">
+                        <option value="">Default for reports{{ $aiDefault ? ' ('.($aiChoices[$aiDefault] ?? $aiDefault).')' : ' (automatic order)' }}</option>
+                        @foreach ($aiChoices as $id => $label)<option value="{{ $id }}">{{ $label }}</option>@endforeach
+                    </select></label>
+                <span class="text-xs text-ink-600">Used by "Write with AI" and every "Rewrite with AI". If it fails, the next AI answers.</span>
+            </div>
+            <form method="POST" id="ai-whole" action="{{ route('admin.ops.report.ai', $j->ref) }}" class="xl:col-start-2" onsubmit="return confirm('Replace the current text with a new AI draft?')">@csrf<button class="btn-outline">{{ ($j->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI now' }}</button></form>
         @endif
     </div>
 </x-layouts.admin>

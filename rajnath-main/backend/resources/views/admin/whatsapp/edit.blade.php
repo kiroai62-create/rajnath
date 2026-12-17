@@ -51,6 +51,7 @@
                         <p class="text-sm font-semibold" x-text="label">Checking…</p>
                         <p class="text-xs text-ink-600" x-show="isOpen">Linked number: <span x-text="me"></span></p>
                         <p class="text-xs text-danger-700" x-show="hasError" x-text="error"></p>
+                        <p class="mt-1 text-xs" :class="linkClass" x-show="isOpen" x-text="link"></p>
                         <div class="mx-auto mt-3 w-64 max-w-full overflow-hidden rounded-xl bg-white p-2 ring-1 ring-ink-200" x-show="hasQr">
                             <img :src="qr" alt="QR code to link WhatsApp" class="block h-auto w-full">
                         </div>
@@ -74,6 +75,20 @@
         </div>
         <button class="btn-primary">Save WhatsApp settings</button>
     </form>
+
+    <section class="card mt-6 p-5 sm:p-6" aria-labelledby="jd-h">
+        <h2 id="jd-h" class="text-lg">Justdial and other leads</h2>
+        <p class="mt-1 max-w-3xl text-sm text-ink-600">Every Justdial enquiry can come straight into Admin › Enquiries: in your Justdial business panel (Lead settings / “API integration”, or ask your Justdial account manager) give this address as the lead URL. Each lead is saved once, the team is alerted, and the AI greets the person on WhatsApp, answers their questions and books the service there. Leads can also be typed in on the Enquiries page.</p>
+        <p class="mt-3 break-all rounded-xl bg-ivory-100 p-3 font-mono text-xs">{{ $justdialUrl }}</p>
+        <p class="mt-1 text-xs text-ink-600">Keep this address private: anyone with it can add enquiries. Make a new one if it was shared.</p>
+        <form method="POST" action="{{ route('admin.whatsapp.leads') }}" class="mt-3 flex flex-wrap items-center gap-4">
+            @csrf
+            <input type="hidden" name="auto" value="0">
+            <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="auto" value="1" class="size-4 accent-ink-900" @checked($leadsAuto)> Greet new leads on WhatsApp automatically</label>
+            <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="renew" value="1" class="size-4 accent-ink-900"> Make a new secret address</label>
+            <button class="btn-outline">Save</button>
+        </form>
+    </section>
 
     <div class="mt-6 grid gap-6 lg:grid-cols-2">
         <section class="card p-5">

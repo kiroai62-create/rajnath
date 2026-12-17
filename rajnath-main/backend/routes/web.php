@@ -5,6 +5,7 @@ use App\Domain\Astro\Muhurat;
 use App\Http\Controllers\Admin;
 use App\Http\Controllers\FileLinkController;
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\LeadWebhookController;
 use App\Http\Controllers\ProviderWebhookController;
 use App\Http\Controllers\RazorpayWebhookController;
 use App\Http\Controllers\WhatsAppWebhookController;
@@ -163,6 +164,11 @@ Route::middleware('customer')->prefix('checkout')->name('checkout.')->group(func
     Route::post('{ref}/cancel', [Web\PaymentController::class, 'cancel'])->middleware('throttle:checkout')->name('cancel');
 });
 Route::post('/webhooks/razorpay', RazorpayWebhookController::class)->withoutMiddleware([ValidateCsrfToken::class])->name('webhooks.razorpay');
+// Justdial lead API (secret address; Justdial cannot sign requests).
+Route::match(['get', 'post'], '/webhooks/justdial/{token}', [LeadWebhookController::class, 'justdial'])->where('token', '[A-Za-z0-9]{20,80}')
+    ->withoutMiddleware([ValidateCsrfToken::class])->middleware('throttle:120,1')->name('webhooks.justdial');
+// Booking links sent on WhatsApp: open the customer's checkout signed in (signed, 24 h, 5 uses).
+Route::get('/wa/continue', Web\WhatsAppContinueController::class)->middleware(['signed', 'throttle:20,1'])->name('wa.continue');
 // WhatsApp: Meta Cloud API (verify + signed events) and the WhatsApp Web sidecar (shared secret).
 Route::get('/webhooks/whatsapp/cloud', [WhatsAppWebhookController::class, 'verify'])->middleware('throttle:30,1')->name('webhooks.whatsapp.verify');
 Route::post('/webhooks/whatsapp/cloud', [WhatsAppWebhookController::class, 'cloud'])->withoutMiddleware([ValidateCsrfToken::class])->middleware('throttle:600,1')->name('webhooks.whatsapp.cloud');
@@ -213,6 +219,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::get('whatsapp', [Admin\WhatsAppController::class, 'edit'])->name('whatsapp.edit');
     Route::get('whatsapp/web/status', [Admin\WhatsAppController::class, 'webStatus'])->middleware('throttle:60,1')->name('whatsapp.web.status');
     Route::get('whatsapp/inbox', [Admin\WhatsAppController::class, 'inbox'])->name('whatsapp.inbox');
+    Route::post('enquiries/leads', [Admin\EnquiryController::class, 'addLead'])->middleware('throttle:30,1')->name('enquiries.lead');
     Route::get('whatsapp/inbox/{id}', [Admin\WhatsAppController::class, 'show'])->whereNumber('id')->name('whatsapp.inbox.show');
     Route::post('whatsapp/inbox/{id}/reply', [Admin\WhatsAppController::class, 'reply'])->whereNumber('id')->middleware('throttle:30,1')->name('whatsapp.inbox.reply');
     Route::post('whatsapp/inbox/{id}/toggle', [Admin\WhatsAppController::class, 'toggle'])->whereNumber('id')->name('whatsapp.inbox.toggle');
@@ -289,6 +296,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::post('palmistry/{ref}/claim', [Admin\PalmAdminController::class, 'claim'])->name('palm.claim');
     Route::post('palmistry/{ref}/report', [Admin\PalmAdminController::class, 'report'])->name('palm.report');
     Route::post('palmistry/{ref}/need-photos', [Admin\PalmAdminController::class, 'needPhotos'])->name('palm.need');
+    Route::post('palmistry/{ref}/ai-draft', [Admin\PalmAdminController::class, 'aiDraft'])->middleware('throttle:admin-ai')->name('palm.ai');
     Route::controller(Admin\OperationsController::class)->group(function () {
         Route::get('bookings', 'bookings')->name('ops.bookings');
         Route::post('bookings/rules', 'saveRule')->name('ops.rule');
@@ -393,6 +401,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
         Route::put('whatsapp', [Admin\WhatsAppController::class, 'update'])->name('whatsapp.save');
         Route::post('whatsapp/web', [Admin\WhatsAppController::class, 'webAction'])->middleware('throttle:provider-test')->name('whatsapp.web.action');
         Route::post('whatsapp/test', [Admin\WhatsAppController::class, 'test'])->middleware('throttle:provider-test')->name('whatsapp.test');
+        Route::post('whatsapp/leads', [Admin\WhatsAppController::class, 'saveLeads'])->name('whatsapp.leads');
         Route::post('practitioners/invite', [Admin\PractitionerController::class, 'invite'])->name('practitioners.invite');
         Route::post('commission/{id}/decision', [Admin\PractitionerController::class, 'decideCommission'])->whereNumber('id')->name('practitioners.commission.decide');
         Route::post('payouts/{ref}', [Admin\PractitionerController::class, 'payoutAction'])->name('payouts.action');

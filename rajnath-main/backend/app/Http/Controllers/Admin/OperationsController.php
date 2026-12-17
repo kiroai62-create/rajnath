@@ -227,7 +227,8 @@ class OperationsController extends Controller
 
         return view('admin.ops.report', ['j' => $j, 'defs' => ReportJobs::sections($j->offering_slug), 'sections' => $j->sections ? json_decode($j->sections, true) : [],
             'chart' => $j->chart ? json_decode($j->chart, true) : null, 'subjects' => $j->subjects ? json_decode($j->subjects, true) : [],
-            'order' => $order, 'due' => $order ? PaymentPlan::balanceDue($order) : 0, 'aiReady' => app(ReportDrafter::class)->available()]);
+            'order' => $order, 'due' => $order ? PaymentPlan::balanceDue($order) : 0, 'aiReady' => app(ReportDrafter::class)->available(),
+            'aiChoices' => app(\App\Domain\Assistant\AiProviders::class)->choices(), 'aiDefault' => app(\App\Domain\Assistant\AiProviders::class)->withPurpose('report')->preferred()]);
     }
 
     /** Rewrites one section with AI; Acharya Ji's edits in the other sections stay. */
@@ -235,12 +236,13 @@ class OperationsController extends Controller
     {
         $this->authorize('reports.fulfil');
         $j = $this->row('report_jobs', $ref);
-        $key = (string) $request->validate(['section' => ['required', 'string', 'max:40']])['section'];
+        $v = $request->validate(['section' => ['required', 'string', 'max:40'], 'provider' => ['nullable', 'string', 'max:40']]);
+        $key = (string) $v['section'];
         if (! $drafter->available()) {
             return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI assistant).']);
         }
         try {
-            $drafter->redraftSection($j, $key);
+            $drafter->redraftSection($j, $key, $v['provider'] ?? null);
         } catch (\Throwable $e) {
             report($e);
 
@@ -251,7 +253,7 @@ class OperationsController extends Controller
     }
 
     /** Writes (or rewrites) the AI draft now; the team reviews it before publishing. */
-    public function redraftReport(string $ref, ReportDrafter $drafter): RedirectResponse
+    public function redraftReport(Request $request, string $ref, ReportDrafter $drafter): RedirectResponse
     {
         $this->authorize('reports.fulfil');
         $j = $this->row('report_jobs', $ref);
@@ -262,7 +264,7 @@ class OperationsController extends Controller
             return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI assistant).']);
         }
         try {
-            $drafter->draft($j);
+            $drafter->draft($j, (string) $request->input('provider') ?: null);
         } catch (\Throwable $e) {
             report($e);
             DB::table('report_jobs')->where('id', $j->id)->update(['ai_error' => mb_substr($e->getMessage(), 0, 250)]);

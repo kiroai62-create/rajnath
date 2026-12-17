@@ -156,7 +156,7 @@ Alpine.data('placePicker', () => ({
 
 // Admin › WhatsApp automation (QR mode): polls the connection state and shows the QR code to scan.
 Alpine.data('waQr', () => ({
-    state: 'loading', qr: '', me: '', error: '', timer: null,
+    state: 'loading', qr: '', me: '', error: '', link: '', linkBad: false, timer: null,
     init() { this.poll(); this.timer = setInterval(() => this.poll(), 4000); },
     destroy() { clearInterval(this.timer); },
     async poll() {
@@ -164,9 +164,15 @@ Alpine.data('waQr', () => ({
             const r = await fetch(this.$el.dataset.url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
             const d = await r.json();
             this.state = d.state || 'unreachable'; this.qr = d.qr || ''; this.me = d.me || ''; this.error = d.error || '';
+            const w = d.webhook || {};
+            this.linkBad = w.ok === false;
+            this.link = w.ok === null || w.ok === undefined ? 'No message received yet since the service started.'
+                : (w.ok ? 'Website receives messages ✓ · ' : 'Website did NOT accept the last message (' + (w.status || 'no answer') + '): ' + (w.error || '') + ' · ')
+                  + 'received ' + (w.received || 0) + ', replied ' + (w.replied || 0) + (w.failed ? ', failed ' + w.failed : '');
         } catch (e) { this.state = 'unreachable'; this.qr = ''; }
     },
     get hasQr() { return this.qr !== '' && this.state === 'qr'; },
+    get linkClass() { return this.linkBad ? 'text-danger-700' : 'text-ink-600'; },
     get isOpen() { return this.state === 'open'; },
     get hasError() { return this.error !== ''; },
     get label() {
@@ -192,6 +198,11 @@ Alpine.data('waChat', () => ({
     onKey(e) {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (this.$refs.text.value.trim()) this.$refs.form.submit(); }
     },
+}));
+
+// Admin report editor: the "AI to use" menu also applies to every "Rewrite with AI" button.
+Alpine.data('aiMirror', () => ({
+    mirror(e) { document.querySelectorAll('[data-ai-mirror]').forEach((el) => { el.value = e.target.value; }); },
 }));
 
 // Disables the "resend code" button until the cooldown ends.

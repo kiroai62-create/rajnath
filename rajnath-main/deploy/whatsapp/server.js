@@ -45,18 +45,61 @@ function safeEqual(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
-async function notifyLaravel(payload) {
+// Health of the link to the website, shown in Admin › WhatsApp automation.
+const webhook = { ok: null, status: null, at: null, error: null, received: 0, replied: 0, failed: 0 };
+const FALLBACK = process.env.FALLBACK_MESSAGE || 'Namaste 🙏 Thank you for your message. Our team will reply to you shortly.';
+const fallbackSentAt = new Map();
+
+/** Posts to the website. Returns the JSON answer (for messages: the reply to send) or null on failure. */
+async function notifyLaravel(payload, timeoutMs = 15000) {
   try {
     const res = await fetch(WEBHOOK_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Sidecar-Secret': SECRET },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) logger.warn({ status: res.status }, 'webhook rejected');
+    const text = await res.text();
+    if (payload.event === 'message') Object.assign(webhook, { ok: res.ok, status: res.status, at: new Date().toISOString(), error: res.ok ? null : text.slice(0, 200) });
+    if (!res.ok) { logger.warn({ status: res.status, body: text.slice(0, 200) }, 'webhook rejected'); return null; }
+    try { return JSON.parse(text); } catch { return {}; }
   } catch (e) {
+    if (payload.event === 'message') Object.assign(webhook, { ok: false, status: null, at: new Date().toISOString(), error: e.message });
     logger.warn({ err: e.message }, 'webhook failed');
+    return null;
   }
+}
+
+/** One incoming message: ask the website for the reply and send it with "typing…". */
+async function handleIncoming(jid, payload) {
+  webhook.received++;
+  const answer = await notifyLaravel(payload, 110000);
+  if (answer === null) {
+    // The website did not answer: a polite holding reply (at most every 30 minutes per chat), so nobody is ignored.
+    const last = fallbackSentAt.get(jid) || 0;
+    if (Date.now() - last > 30 * 60000) {
+      fallbackSentAt.set(jid, Date.now());
+      await send(null, FALLBACK, 2000, true, jid).catch((e) => logger.warn({ err: e.message }, 'fallback failed'));
+    }
+    return;
+  }
+  if (!answer.reply) return;
+  try {
+    const id = await send(payload.from, answer.reply, answer.delay_ms, true, jid);
+    webhook.replied++;
+    await notifyLaravel({ event: 'delivered', out_id: answer.out_id, ok: true, id });
+  } catch (e) {
+    webhook.failed++;
+    await notifyLaravel({ event: 'delivered', out_id: answer.out_id, ok: false, error: e.message });
+  }
+}
+
+const inbound = new Map();
+function enqueueIncoming(jid, payload) {
+  const prev = inbound.get(jid) || Promise.resolve();
+  const next = prev.then(() => handleIncoming(jid, payload)).catch((e) => logger.error({ err: e.message }, 'incoming failed'))
+    .finally(() => { if (inbound.get(jid) === next) inbound.delete(jid); });
+  inbound.set(jid, next);
 }
 
 /** Text of a message (plain, extended, captions, button replies). */
@@ -135,7 +178,7 @@ async function start() {
       if (!text) continue;
       sock.readMessages([m.key]).catch(() => {});   // blue ticks, like a person reading
       // jid: the exact chat to answer (also when the number is hidden behind a LID).
-      notifyLaravel({ event: 'message', from: from || null, jid, name: (m.pushName || '').slice(0, 120), id: m.key.id, text });
+      enqueueIncoming(jid, { event: 'message', from: from || null, jid, name: (m.pushName || '').slice(0, 120), id: m.key.id, text });
     }
   });
 }
@@ -191,7 +234,7 @@ function readBody(req) {
 http.createServer(async (req, res) => {
   if (!safeEqual(req.headers['x-sidecar-secret'] || '', SECRET)) return json(res, 401, { error: 'unauthorised' });
   try {
-    if (req.method === 'GET' && req.url === '/status') return json(res, 200, { state, qr: qrDataUrl, me });
+    if (req.method === 'GET' && req.url === '/status') return json(res, 200, { state, qr: qrDataUrl, me, webhook });
     if (req.method === 'POST' && req.url === '/send') {
       const b = await readBody(req);
       if ((!b.to && !b.jid) || !b.text) return json(res, 422, { error: 'to (or jid) and text are required' });

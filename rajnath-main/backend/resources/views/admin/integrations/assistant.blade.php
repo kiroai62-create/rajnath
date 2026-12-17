@@ -56,6 +56,18 @@
                     </fieldset>
                 @endforeach
             </div>
+            <fieldset class="rounded-2xl border border-ink-200 p-4">
+                <legend class="px-1 text-sm font-semibold">Which AI for which job</legend>
+                <p class="text-xs text-ink-600">Choose the AI that writes each kind of work (any provider above, Cloudflare, or your own platform). It is tried first; if it fails or reaches a limit the order below takes over. "Automatic" uses the order. The model box is optional (e.g. a vision model for palmistry).</p>
+                <div class="mt-3 grid gap-3 md:grid-cols-2">
+                    @foreach ($jobs as $job => $label)
+                        <div class="grid grid-cols-[1fr_9rem] items-end gap-2">
+                            <x-select :name="'route['.$job.']'" :label="$label" :value="$routes[$job]['provider']" :options="['' => 'Automatic (order below)'] + collect($providers)->map(fn ($p) => $p['label'])->all()" />
+                            <x-field :name="'route_model['.$job.']'" :id="'rm-'.$job" label="Model (optional)" :value="$routes[$job]['model']" />
+                        </div>
+                    @endforeach
+                </div>
+            </fieldset>
             <fieldset>
                 <legend class="field-label">Order to try (first is used; the next ones take over automatically when a limit is reached)</legend>
                 <div class="mt-2 grid gap-3 sm:grid-cols-4">

@@ -29,8 +29,9 @@ class ReportDrafter
     }
 
     /** Rewrites one section with AI (from the report editor); the rest of the report is kept. */
-    public function redraftSection(object $job, string $key): string
+    public function redraftSection(object $job, string $key, ?string $provider = null): string
     {
+        $this->provider = $provider;
         $defs = ReportJobs::sections($job->offering_slug, false);
         if ($job->status !== 'in_preparation' || ! isset($defs[$key]) || ! $job->chart) {
             throw new RuntimeException('This section cannot be rewritten.');
@@ -65,8 +66,18 @@ class ReportDrafter
      *
      * @throws RuntimeException when no AI provider answered or the reply was unusable
      */
-    public function draft(object $job): array
+    /** AI chosen by staff for this draft (null = the "Reports" choice in Admin › AI assistant, then the order). */
+    private ?string $provider = null;
+
+    /** The providers this draft uses, with the staff choice first. */
+    private function ai(): AiProviders
     {
+        return $this->ai->withPurpose('report')->prefer($this->provider);
+    }
+
+    public function draft(object $job, ?string $provider = null): array
+    {
+        $this->provider = $provider;
         if ($job->status !== 'in_preparation' || ! $job->chart) {
             throw new RuntimeException('Report is not ready for drafting.');
         }
@@ -138,7 +149,7 @@ class ReportDrafter
         $provider = $model = '';
         for ($try = 0; $try < 2 && $json === []; $try++) {
             $tokens = min(16000, (int) ($this->words() * count($defs) * 3.2) + 1500);   // Hindi needs about 3 tokens a word
-            [$provider, $model, $text] = $this->ai->withPurpose('report')->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], $tokens);
+            [$provider, $model, $text] = $this->ai()->complete([['role' => 'system', 'content' => $system], ['role' => 'user', 'content' => $user]], $tokens);
             $json = RashifalWriter::extractJson($text);
         }
         $out = [];

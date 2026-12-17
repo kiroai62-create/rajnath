@@ -100,6 +100,9 @@
                         $payable = app(\App\Domain\Payments\Razorpay::class)->configured() && $o->variants->where('active', true)->whereNotNull('price_minor')->isNotEmpty();
                         $plan = app(\App\Domain\Payments\PaymentPlan::class)->forOffering($o);
                     @endphp
+                    @if ($wa = app(\App\Support\Business::class)->whatsapp())
+                        <a href="https://wa.me/{{ ltrim($wa, '+') }}?text={{ rawurlencode('Namaste, I want to book '.$t->title) }}" rel="noopener" target="_blank" class="btn-outline mt-3 w-full">{{ __('Book on WhatsApp') }}</a>
+                    @endif
                     @if ($plan['type'] === 'advance')
                         <p class="mt-3 rounded-xl bg-emerald-50 p-3 text-xs text-emerald-900 ring-1 ring-emerald-200">{{ __('Book now with just :p% advance. The balance is paid after your work is ready — for reports, after you see the preview.', ['p' => $plan['percent']]) }}</p>
                     @else

@@ -68,6 +68,9 @@ class PalmReadings
             'gender' => $p['gender'], 'question' => $p['question'], 'report_language' => $p['report_language'], 'submitted_at' => now()] : []));
         if ($ready) {
             app(StaffAlerts::class)->send('reports.fulfil', 'Palm photos to read', 'A paid palm reading with photos arrived ('.$ref.').', route('admin.palm.show', $ref));
+            if (app(PalmDrafter::class)->available() && ($id = DB::table('palm_readings')->where('ref', $ref)->value('id'))) {
+                \App\Jobs\DraftPalmWithAi::dispatch((int) $id)->afterCommit();
+            }
         }
     }
 
@@ -94,6 +97,10 @@ class PalmReadings
         $this->audit->record('palm.photos_submitted', null, ['reading' => $r->ref], $u);
         app(Notifier::class)->send($u, 'palm', 'Palm photos received', 'Thank you. Acharya Ji\'s team will study your palms and we will notify you when your report is ready (usually 5–7 working days).', $r->ref, route('account.palm.show', $r->ref));
         app(StaffAlerts::class)->send('reports.fulfil', 'Palm photos to read', $u->name.' uploaded palm photos for reading '.$r->ref.'.', route('admin.palm.show', $r->ref));
+        DB::table('palm_readings')->where('id', $r->id)->update(['ai_drafted_at' => null, 'ai_error' => null]);
+        if (app(PalmDrafter::class)->available()) {
+            \App\Jobs\DraftPalmWithAi::dispatch((int) $r->id)->afterCommit();
+        }
     }
 
     public function claim(object $r, User $staff): void
@@ -131,7 +138,7 @@ class PalmReadings
         $this->audit->record($complete ? 'palm.completed' : 'palm.draft_saved', null, ['reading' => $r->ref], $staff);
         if ($complete) {
             app(Reviews::class)->invite($r->order_id ? (int) $r->order_id : null);
-            $this->notify($r, 'Your palmistry report is ready', 'Your palmistry report from '.config('brand')['brand.name'].' is ready. Sign in to your account to read and download it.');
+            $this->notify($r, 'Your palmistry report is ready', 'Your palmistry reading from '.config('brand')['brand.name'].' has been checked and approved by Acharya Ji. Read it now and download the PDF from your account.');
         }
     }
 

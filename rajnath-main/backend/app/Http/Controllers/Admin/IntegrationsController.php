@@ -98,6 +98,7 @@ class IntegrationsController extends Controller
 
         return view('admin.integrations.assistant', [
             'providers' => $providers, 'enabled' => (bool) $this->settings->get('ai.enabled'), 'order' => (string) $this->settings->get('ai.order', AiProviders::DEFAULT_ORDER),
+            'jobs' => AiProviders::JOBS, 'routes' => collect(AiProviders::JOBS)->mapWithKeys(fn ($l, $j) => [$j => ['provider' => (string) $this->settings->get("ai.route.$j"), 'model' => (string) $this->settings->get("ai.route.$j.model")]])->all(),
             'status' => $ai->status(), 'reportWords' => app(\App\Domain\Reports\ReportDrafter::class)->words(),
             'usageToday' => AiUsage::summary(1), 'usageWeek' => AiUsage::summary(7),
             'callLog' => DB::table('ai_call_log')->orderByDesc('id')->limit(40)->get(),
@@ -115,6 +116,7 @@ class IntegrationsController extends Controller
         $this->authorize('providers.manage');
         $ids = array_keys($ai->providers());
         $rules = ['enabled' => ['nullable', 'boolean'], 'order' => ['required', 'array', 'min:1'], 'order.*' => [Rule::in($ids)],
+            'route' => ['nullable', 'array'], 'route.*' => ['nullable', Rule::in($ids)], 'route_model' => ['nullable', 'array'], 'route_model.*' => ['nullable', 'string', 'max:100', 'regex:/^[A-Za-z0-9@\/._:\-]+$/'],
             'daily_user' => ['required', 'integer', 'between:1,500'], 'report_words' => ['nullable', 'integer', 'between:300,1500'],
             'cloudflare_account_id' => ['nullable', 'regex:/^[a-f0-9]{32}$/'],
             'web_search' => ['nullable', 'boolean'], 'rashifal_enabled' => ['nullable', 'boolean'], 'rashifal_autopublish' => ['nullable', 'boolean'],
@@ -142,6 +144,10 @@ class IntegrationsController extends Controller
         $this->settings->set('ai.cloudflare.account_id', $d['cloudflare_account_id'] ?? '', group: 'ai');
         $this->settings->set('ai.order', implode(',', array_unique($d['order'])), group: 'ai');
         $this->settings->set('ai.daily_user', (int) $d['daily_user'], group: 'ai');
+        foreach (array_keys(AiProviders::JOBS) as $job) {
+            $this->settings->set("ai.route.$job", (string) ($d['route'][$job] ?? ''), group: 'ai');
+            $this->settings->set("ai.route.$job.model", (string) ($d['route_model'][$job] ?? ''), group: 'ai');
+        }
         if (! empty($d['report_words'])) {
             $this->settings->set('ai.reports.words', (int) $d['report_words'], group: 'ai');
         }

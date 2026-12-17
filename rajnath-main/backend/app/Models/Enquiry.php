@@ -17,6 +17,11 @@ class Enquiry extends Model
         static::creating(fn (Enquiry $e) => $e->ref ??= (string) Str::ulid());
     }
 
+    public function sourceLabel(): string
+    {
+        return \App\Domain\WhatsApp\LeadIntake::SOURCES[$this->source ?? 'website'] ?? ucfirst((string) $this->source);
+    }
+
     protected function casts(): array
     {
         return ['preferred_date' => 'date', 'birth_date' => 'date'];

@@ -61,7 +61,7 @@ class RouteAuditTest extends TestCase
                 continue;
             }
             $excluded = in_array(ValidateCsrfToken::class, $r->excludedMiddleware(), true);
-            $this->assertSame(in_array($r->uri(), ['webhooks/razorpay', 'webhooks/razorpayx', 'webhooks/courier-tracking', 'webhooks/whatsapp/cloud', 'webhooks/whatsapp/web'], true), $excluded, $r->uri());
+            $this->assertSame(in_array($r->uri(), ['webhooks/razorpay', 'webhooks/razorpayx', 'webhooks/courier-tracking', 'webhooks/whatsapp/cloud', 'webhooks/whatsapp/web', 'webhooks/justdial/{token}'], true), $excluded, $r->uri());
         }
     }
 

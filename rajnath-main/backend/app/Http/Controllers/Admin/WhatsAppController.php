@@ -48,6 +48,8 @@ class WhatsAppController extends Controller
             'flags' => ['bot' => $this->cfg->botEnabled(), 'followups' => $this->cfg->followUpsEnabled(), 'notify' => $this->cfg->notificationsEnabled()],
             'delay' => ['min' => (int) $this->cfg->get('whatsapp.delay_min', 5), 'max' => (int) $this->cfg->get('whatsapp.delay_max', 8)],
             'available' => $this->cfg->available(),
+            'justdialUrl' => route('webhooks.justdial', app(\App\Domain\WhatsApp\LeadIntake::class)->justdialToken()),
+            'leadsAuto' => app(\App\Domain\WhatsApp\LeadIntake::class)->autoWhatsApp(),
             'recent' => DB::table('provider_deliveries')->where('channel', 'whatsapp')->orderByDesc('id')->limit(15)->get(),
         ]);
     }
@@ -89,6 +91,19 @@ class WhatsAppController extends Controller
         $this->audit->record('providers.whatsapp_saved', null, ['mode' => $d['mode']]);
 
         return back()->with('status', 'WhatsApp settings saved.');
+    }
+
+    public function saveLeads(Request $request, \App\Domain\WhatsApp\LeadIntake $leads): RedirectResponse
+    {
+        $this->authorize('providers.manage');
+        $d = $request->validate(['auto' => ['nullable', 'boolean'], 'renew' => ['nullable', 'boolean']]);
+        $this->settings->set('leads.auto_whatsapp', (bool) ($d['auto'] ?? false), group: 'leads');
+        if (! empty($d['renew'])) {
+            $leads->justdialToken(true);
+        }
+        $this->audit->record('providers.leads_saved', null, ['renewed' => ! empty($d['renew'])]);
+
+        return back()->with('status', ! empty($d['renew']) ? 'New Justdial address made. Update it in your Justdial lead settings.' : 'Saved.');
     }
 
     /** Polled by the settings page: connection state and the QR code to scan (WhatsApp Web mode). */

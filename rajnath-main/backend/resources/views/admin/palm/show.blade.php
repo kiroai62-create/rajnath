@@ -18,14 +18,27 @@
         </section>
         <form method="POST" action="{{ route('admin.palm.report', $r->ref) }}" class="card min-w-0 space-y-4 p-5">
             @csrf <h2 class="text-lg">Report</h2>
+            @if ($r->ai_drafted_at ?? null)<p class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">AI draft written {{ \Illuminate\Support\Carbon::parse($r->ai_drafted_at)->diffForHumans() }} ({{ $r->ai_provider }}). Check it against the photos, correct or add anything, then press <strong>Approve &amp; send</strong>. The customer sees nothing before that.</p>
+            @elseif ($r->ai_error ?? null)<p class="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">AI draft failed: {{ $r->ai_error }}</p>@endif
             @foreach (\App\Domain\Palmistry\PalmReadings::SECTIONS as $k => $title)
                 <div><label for="s-{{ $k }}" class="field-label">{{ $title }}</label>
-                    <textarea id="s-{{ $k }}" name="sections[{{ $k }}]" rows="{{ in_array($k, ['overview', 'guidance']) ? 5 : 3 }}" class="input" @disabled($r->status === 'completed')>{{ old("sections.$k", $report[$k] ?? '') }}</textarea></div>
+                    <textarea id="s-{{ $k }}" name="sections[{{ $k }}]" rows="{{ in_array($k, ['overview', 'guidance']) ? 8 : 6 }}" maxlength="20000" class="input" @disabled($r->status === 'completed')>{{ old("sections.$k", $report[$k] ?? '') }}</textarea></div>
             @endforeach
             @error('overview')<p class="field-error">{{ $message }}</p>@enderror
             @if (in_array($r->status, ['submitted', 'in_review']))
-                <div class="flex flex-col gap-3 sm:flex-row sm:justify-end"><button name="action" value="draft" class="btn-outline">Save draft</button><button name="action" value="complete" class="btn-primary">Publish to customer</button></div>
+                <div class="flex flex-col gap-3 sm:flex-row sm:justify-end"><button name="action" value="draft" class="btn-outline">Save draft</button><button name="action" value="complete" class="btn-primary">Approve &amp; send to customer</button></div>
             @endif
         </form>
+        @if (in_array($r->status, ['submitted', 'in_review']) && $aiReady && $r->left_photo)
+            <form method="POST" action="{{ route('admin.palm.ai', $r->ref) }}" class="card flex flex-wrap items-end gap-3 p-4 xl:col-start-2">
+                @csrf
+                <label class="text-sm">AI to use (must read images)
+                    <select name="provider" class="input min-h-10">
+                        <option value="">Default for palmistry{{ $aiDefault ? ' ('.($aiChoices[$aiDefault] ?? $aiDefault).')' : ' (automatic order)' }}</option>
+                        @foreach ($aiChoices as $id => $label)<option value="{{ $id }}">{{ $label }}</option>@endforeach
+                    </select></label>
+                <button class="btn-outline">{{ ($r->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI from the photos' }}</button>
+            </form>
+        @endif
     </div>
 </x-layouts.admin>
