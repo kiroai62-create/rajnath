@@ -14,7 +14,7 @@ WORKDIR /src
 COPY engine/ engine/
 RUN bash engine/build.sh
 
-FROM php:8.4-fpm-bookworm AS app
+FROM php:8.6-fpm-bookworm AS app
 # chromium + Noto fonts: server-side PDFs (invoices, reports) with correct Devanagari shaping
 # libfcgi-bin (cgi-fcgi): the container healthcheck asks PHP-FPM's /ping over its socket
 RUN apt-get update && apt-get install -y --no-install-recommends libzip-dev libicu-dev libpng-dev libjpeg62-turbo-dev libwebp-dev unzip chromium fonts-noto-core libfcgi-bin \
