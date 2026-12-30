@@ -15,6 +15,7 @@ use App\Models\Offering;
 use App\Models\OfferingVariant;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -204,7 +205,7 @@ class Checkout
         $b = isset($snap['booking_ref']) ? DB::table('bookings')->where('ref', $snap['booking_ref'])->first() : null;
         if ($b) {
             $lines[] = 'Date and time: '.Slots::when($b);
-            $lines[] = 'Mode: '.(\App\Models\OfferingVariant::MODES[$b->mode] ?? ucfirst((string) $b->mode));
+            $lines[] = 'Mode: '.(OfferingVariant::MODES[$b->mode] ?? ucfirst((string) $b->mode));
             if (! empty($snap['variant']['duration_min'])) {
                 $lines[] = 'Duration: '.$snap['variant']['duration_min'].' minutes';
             }
@@ -454,6 +455,7 @@ class Checkout
         $balance = $due > 0 ? ' · balance ₹'.number_format($due / 100, 2).' to download' : '';
         if ($j = DB::table('report_jobs')->where('order_id', $order->id)->first()) {
             [$state, $label] = match ($j->status) {
+                'cancelled' => ['done', 'Cancelled'],
                 'awaiting_details' => ['waiting', 'Waiting for your birth details'],
                 'in_preparation' => $j->ai_drafted_at ? ['review', 'Being checked by Acharya Ji'] : ['working', 'Your report is being prepared'],
                 default => ['ready', ($due > 0 ? 'Report ready — preview' : 'Report ready to download').$balance],
@@ -463,6 +465,7 @@ class Checkout
         }
         if ($p = DB::table('palm_readings')->where('order_id', $order->id)->first()) {
             [$state, $label] = match ($p->status) {
+                'cancelled' => ['done', 'Cancelled'],
                 'awaiting_photos', 'needs_new_photos' => ['waiting', 'Waiting for your palm photos'],
                 'completed' => ['ready', ($due > 0 ? 'Reading ready — preview' : 'Reading ready to download').$balance],
                 default => ['working', 'Acharya Ji\'s team is reading your palms'],
@@ -472,7 +475,7 @@ class Checkout
         }
         if ($b = DB::table('bookings')->where('order_id', $order->id)->first()) {
             [$state, $label] = match ($b->status) {
-                'confirmed' => ['scheduled', 'Consultation on '.\App\Domain\Booking\Slots::when($b)],
+                'confirmed' => ['scheduled', 'Consultation on '.Slots::when($b)],
                 'completed' => ['done', 'Consultation completed'],
                 'no_show' => ['done', 'Consultation missed'],
                 default => ['done', ucfirst(str_replace('_', ' ', (string) $b->status))],
@@ -483,7 +486,7 @@ class Checkout
         if ($pb = DB::table('puja_bookings')->where('order_id', $order->id)->first()) {
             [$state, $label] = match ($pb->status) {
                 'awaiting_details' => ['waiting', 'Waiting for the sankalp details'],
-                'scheduled' => ['scheduled', 'Puja fixed for '.\Illuminate\Support\Carbon::parse($pb->scheduled_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A').' IST'],
+                'scheduled' => ['scheduled', 'Puja fixed for '.Carbon::parse($pb->scheduled_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A').' IST'],
                 'performed', 'completed' => ['done', 'Puja performed'],
                 'cancelled' => ['done', 'Cancelled'],
                 default => ['working', 'Our team is fixing the date'],
@@ -492,7 +495,7 @@ class Checkout
             return ['state' => $state, 'label' => $label, 'link' => route('account.puja.show', $pb->ref), 'admin_link' => route('admin.ops.puja', $pb->ref)];
         }
         if (! empty($order->appointment_at)) {
-            return ['state' => 'scheduled', 'label' => 'Fixed for '.\Illuminate\Support\Carbon::parse($order->appointment_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A').' IST',
+            return ['state' => 'scheduled', 'label' => 'Fixed for '.Carbon::parse($order->appointment_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A').' IST',
                 'link' => route('account.receipt', $order->ref), 'admin_link' => route('admin.finance.order', $order->ref)];
         }
 

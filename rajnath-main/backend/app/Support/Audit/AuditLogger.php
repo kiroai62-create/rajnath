@@ -3,12 +3,14 @@
 namespace App\Support\Audit;
 
 use App\Support\Logging\Redactor;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Appends tamper-evident audit records. Each row's hash covers its content plus the previous
  * row's hash; appends are serialised with a row lock on audit_chain_heads so concurrent writers
- * cannot fork the chain. `verify()` recomputes the chain.
+ * cannot fork the chain. `verify()` recomputes the chain and compares its end with the stored head.
+ * Rows written since hash version 2 also cover the user agent.
  */
 class AuditLogger
 {
@@ -39,34 +41,52 @@ class AuditLogger
                 throw new \RuntimeException('Audit chain head missing; run migrations.');
             }
             $row['prev_hash'] = $head->last_hash;
-            $row['hash'] = self::hashRow($row);
+            $row['hash'] = self::hashRow($row, true);
             $id = DB::table('audit_logs')->insertGetId($row);
             DB::table('audit_chain_heads')->where('id', 1)->update(['last_hash' => $row['hash'], 'last_id' => $id]);
         }, attempts: 5);
     }
 
-    public static function hashRow(array $row): string
+    /** Version 1 (older rows) leaves out the user agent; version 2 ($withUserAgent) covers it too. */
+    public static function hashRow(array $row, bool $withUserAgent = false): string
     {
         $fields = ['prev_hash', 'actor_id', 'actor_label', 'action', 'subject_type', 'subject_ref', 'context', 'ip', 'created_at'];
+        if ($withUserAgent) {
+            $fields[] = 'user_agent';
+        }
         $material = implode("\x1f", array_map(fn ($f) => (string) ($row[$f] ?? ''), $fields));
 
-        return hash('sha256', $material);
+        return hash('sha256', ($withUserAgent ? "v2\x1f" : '').$material);
     }
 
-    /** @return array{ok: bool, checked: int, broken_at: ?int} */
+    /**
+     * Walks the chain from the start. Once a version 2 row appears, every later row must be version 2.
+     * The last row must be the one recorded in the chain head, so removing the newest rows is detected
+     * (`tail_missing`: broken_at is then the id the head expects).
+     *
+     * @return array{ok: bool, checked: int, broken_at: ?int, tail_missing?: bool}
+     */
     public function verify(): array
     {
         $prev = self::GENESIS;
         $checked = 0;
+        $lastId = 0;
+        $v2 = false;
         foreach (DB::table('audit_logs')->orderBy('id')->cursor() as $r) {
             $row = (array) $r;
-            $created = \Illuminate\Support\Carbon::parse($row['created_at'])->format('Y-m-d H:i:s.u');
+            $created = Carbon::parse($row['created_at'])->format('Y-m-d H:i:s.u');
             $row['created_at'] = $created;
-            if ($row['prev_hash'] !== $prev || self::hashRow($row) !== $row['hash']) {
+            $v2 = $v2 || self::hashRow($row, true) === $row['hash'];
+            if ($row['prev_hash'] !== $prev || self::hashRow($row, $v2) !== $row['hash']) {
                 return ['ok' => false, 'checked' => $checked, 'broken_at' => $row['id']];
             }
             $prev = $row['hash'];
+            $lastId = (int) $row['id'];
             $checked++;
+        }
+        $head = DB::table('audit_chain_heads')->where('id', 1)->first();
+        if (! $head || $head->last_hash !== $prev || (int) $head->last_id !== $lastId) {
+            return ['ok' => false, 'checked' => $checked, 'broken_at' => $head ? (int) $head->last_id : null, 'tail_missing' => true];
         }
 
         return ['ok' => true, 'checked' => $checked, 'broken_at' => null];

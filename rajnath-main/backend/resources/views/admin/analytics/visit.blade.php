@@ -6,7 +6,7 @@
 <x-layouts.admin title="One visit">
     <p><a href="{{ route('admin.analytics.visits') }}">← Visitors & visits</a></p>
     <div class="card mt-3 grid gap-3 p-5 text-sm sm:grid-cols-2 lg:grid-cols-4">
-        <p><span class="block text-xs text-ink-600">Who</span>@if ($person)<a href="{{ route('admin.analytics.person', $person->id) }}">{{ $person->name }}</a>@else Visitor {{ substr($first->visitor, 0, 6) }} (not signed in)@endif</p>
+        <p><span class="block text-xs text-ink-600">Who</span>@if ($person)<a href="{{ route('admin.analytics.person', $person->id) }}">{{ $person->name }}</a>@elseif ($signedIn) Signed-in customer @else Visitor {{ substr($first->visitor, 0, 6) }} (not signed in)@endif</p>
         <p><span class="block text-xs text-ink-600">Came from</span>{{ $first->referrer ?: 'Direct / typed the address' }}@if ($first->utm_campaign) · {{ $first->utm_source }} / {{ $first->utm_campaign }}@endif</p>
         <p><span class="block text-xs text-ink-600">Device</span>{{ ucfirst((string) $first->device) }} · {{ $first->os }} · {{ $first->browser }} · {{ $C::countryName($first->country) }} · {{ strtoupper((string) $first->locale) }}</p>
         <p><span class="block text-xs text-ink-600">This browser</span>{{ $otherVisits }} {{ $otherVisits === 1 ? 'visit' : 'visits' }} in total · <a href="{{ route('admin.analytics.visits', ['visitor' => $first->visitor, 'days' => 365]) }}">all visits</a></p>

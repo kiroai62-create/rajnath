@@ -131,13 +131,13 @@ class Reviews
         $this->audit->record('review.deleted_by_customer', $u, ['review' => $r->ref], $u);
     }
 
-    /** Staff add a review received by phone, letter or WhatsApp, with the person's permission. */
+    /** Staff add a review received by phone, letter or WhatsApp, with the person's permission. Someone else must publish it. */
     public function addByStaff(User $staff, array $d): object
     {
         $id = DB::table('reviews')->insertGetId(['ref' => (string) Str::ulid(), 'offering_id' => $d['offering_id'] ?? null, 'subject' => isset($d['offering_id']) ? Offering::find($d['offering_id'])?->t('en')?->title : null]
-            + $this->clean($d) + ['locale' => 'en', 'status' => 'pending', 'source' => 'staff', 'verified' => false, 'permission_note' => $d['permission_note'],
+            + $this->clean($d) + ['locale' => 'en', 'status' => 'pending', 'source' => 'staff', 'created_by' => $staff->id, 'verified' => false, 'permission_note' => $d['permission_note'],
                 'consented_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
-        $this->audit->record('review.added_by_staff', null, ['review' => $id, 'permission' => $d['permission_note']]);
+        $this->audit->record('review.added_by_staff', null, ['review' => $id, 'permission' => $d['permission_note']], $staff);
 
         return DB::table('reviews')->find($id);
     }
@@ -156,6 +156,9 @@ class Reviews
         };
         if ($action === 'feature' && $r->status !== 'approved') {
             throw ValidationException::withMessages(['action' => 'Publish the review before showing it on the home page.']);
+        }
+        if ($action === 'approve' && ($r->source ?? null) === 'staff' && (int) ($r->created_by ?? 0) === $staff->id) {
+            throw ValidationException::withMessages(['action' => 'A different person must check and publish a review you typed in.']);
         }
         if ($action === 'reject' && ! $reason) {
             throw ValidationException::withMessages(['reason' => 'Tell the customer why (they will see this).']);

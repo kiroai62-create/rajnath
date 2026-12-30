@@ -33,6 +33,8 @@
                 <p class="text-xs text-ink-600"><a href="{{ route('account.birth-profiles.create') }}">Add another birth profile</a></p>
             @endif
         </form>
+    @elseif ($j->status === 'cancelled')
+        <div class="card p-6"><p>This report was cancelled and will not be prepared. Any refund due is processed to your original payment method or wallet. Questions? Contact support.</p></div>
     @elseif ($j->status === 'in_preparation')
         <div class="card p-6"><p>Your chart has been calculated and your report is being prepared{{ $j->period_days ? ' ('.\App\Domain\Reports\ReportJobs::periodLabel($j->period_days).')' : '' }}. Acharya Ji's team checks and approves every report before it is sent. We will notify you by email{{ auth()->user()->phone_e164 ? ' and WhatsApp' : '' }} when it is ready.</p></div>
     @else

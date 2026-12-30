@@ -21,10 +21,12 @@ class DashboardController extends Controller
         $seeMoney = $u->can('finance.view');
         $series = [];
         if ($seeMoney) {
-            $rows = DB::table('orders')->whereIn('status', $paid)->where('paid_at', '>=', now()->subDays(13)->startOfDay())
-                ->selectRaw('DATE(paid_at) d, SUM(subtotal_minor - refunded_minor) v, COUNT(*) n')->groupBy('d')->pluck('v', 'd');
+            // One bar per India day (paid_at is stored in UTC; IST = UTC + 5:30).
+            $ist = now('Asia/Kolkata');
+            $rows = DB::table('orders')->whereIn('status', $paid)->where('paid_at', '>=', $ist->copy()->subDays(13)->startOfDay()->utc())
+                ->selectRaw('DATE(DATE_ADD(paid_at, INTERVAL 330 MINUTE)) d, SUM(subtotal_minor - refunded_minor) v, COUNT(*) n')->groupBy('d')->pluck('v', 'd');
             for ($i = 13; $i >= 0; $i--) {
-                $d = now()->subDays($i)->toDateString();
+                $d = $ist->copy()->subDays($i)->toDateString();
                 $series[] = [$d, (int) ($rows[$d] ?? 0)];
             }
         }
@@ -38,15 +40,16 @@ class DashboardController extends Controller
                 $u->can('analytics.view') ? ['Website visitors, last 30 days', Cache::remember('dash:visitors30', 600, fn () => DB::table('analytics_events')->where('type', 'pageview')->where('occurred_at', '>=', $since)->distinct()->count('visitor')), 'count', 'admin.analytics.website'] : null,
                 $u->can('bookings.view') ? ['Justdial enquiries, last 30 days', DB::table('enquiries')->where('source', 'justdial')->where('created_at', '>=', $since)->count(), 'count', 'admin.enquiries.index'] : null,
                 $u->can('analytics.view') ? ['Kundlis & calculators, last 30 days', DB::table('tool_runs')->whereIn('tool', array_keys(Tools::TOOLS))->whereNotNull('verified_at')->where('created_at', '>=', $since)->count(), 'count', 'admin.analytics.tools'] : null,
-                ['Average rating', $reviews->summary()['average'], 'rating', $u->can('content.review') ? 'admin.reviews.index' : null],
+                $u->canAny(['content.review', 'customers.view', 'finance.view', 'bookings.view']) ? ['Average rating', $reviews->summary()['average'], 'rating', $u->can('content.review') ? 'admin.reviews.index' : null] : null,
             ])),
             'series' => $series,
             'attention' => array_values(array_filter([
                 ['New enquiries', DB::table('enquiries')->where('status', 'new')->count(), 'admin.enquiries.index', 'bookings.view'],
                 ['New puja requests', DB::table('puja_requests')->where('status', 'new')->count(), 'admin.puja-requests.index', 'bookings.view'],
-                ['Support requests open', DB::table('tickets')->whereIn('status', ['open', 'waiting_staff'])->count(), 'admin.ops.tickets', 'support.view'],
-                ['Pujas to schedule', DB::table('puja_bookings')->whereIn('status', ['requested', 'awaiting_details'])->count(), 'admin.ops.pujas', 'puja.fulfil'],
-                ['Reports to write', DB::table('report_jobs')->whereNotIn('status', ['completed', 'cancelled'])->count(), 'admin.ops.reports', 'reports.fulfil'],
+                // Each count is the list its link opens on (the default tab of that page).
+                ['Support requests open', DB::table('tickets')->where('status', 'open')->count(), 'admin.ops.tickets', 'support.view'],
+                ['Pujas to schedule', DB::table('puja_bookings')->where('status', 'requested')->count(), 'admin.ops.pujas', 'puja.fulfil'],
+                ['Reports to write', DB::table('report_jobs')->where('status', 'in_preparation')->count(), 'admin.ops.reports', 'reports.fulfil'],
                 ['Reviews to check', DB::table('reviews')->where('status', 'pending')->count(), 'admin.reviews.index', 'content.review'],
                 ['Privacy requests', DB::table('privacy_requests')->whereIn('case_status', ['open', 'in_progress'])->count(), 'admin.privacy.index', 'privacy.handle'],
                 ['Astrologer applications', DB::table('practitioner_applications')->where('status', 'submitted')->count(), 'admin.applications.index', 'practitioners.view'],
@@ -62,12 +65,13 @@ class DashboardController extends Controller
                 // Calls in progress stay listed until they end, so Acharya Ji can still join them from here.
                 ->where('b.end_utc', '>=', now())->orderBy('b.start_utc')->limit(6)
                 ->get(['b.ref', 'b.start_utc', 'b.end_utc', 'b.mode', 'b.meeting_provider', 'b.meeting_link', 'c.name']) : collect(),
-            'stats' => [
-                'Staff accounts' => User::whereHas('roles')->count(),
-                'Customers' => User::where('kind', User::KIND_CUSTOMER)->count(),
-                'Services on sale' => DB::table('offerings')->where('status', 'active')->count(),
-                'Published articles' => DB::table('posts')->where('status', 'published')->count(),
-            ],
+            // Business totals only for roles that may see the related pages (practitioners have no permissions).
+            'stats' => array_filter([
+                'Staff accounts' => $u->can('team.view') ? User::whereHas('roles')->count() : null,
+                'Customers' => $u->can('customers.view') ? User::where('kind', User::KIND_CUSTOMER)->count() : null,
+                'Services on sale' => $u->can('catalogue.view') ? DB::table('offerings')->where('status', 'active')->count() : null,
+                'Published articles' => $u->can('content.author') ? DB::table('posts')->where('status', 'published')->count() : null,
+            ], fn ($v) => $v !== null),
             'recent' => $u->can('audit.view') ? DB::table('audit_logs')->orderByDesc('id')->limit(8)->get() : collect(),
         ]);
     }

@@ -41,6 +41,7 @@ class SettingsRepository
             ]
         );
         Cache::forget(self::CACHE_KEY);
+        Cache::forget(self::CACHE_KEY.'.public');
 
         app(AuditLogger::class)->record('settings.updated', null, [
             'key' => $key,
@@ -72,5 +73,11 @@ class SettingsRepository
 
             return $out;
         });
+    }
+
+    /** @return list<string> keys of settings that are not secret (safe to hand to every view) */
+    public function publicKeys(): array
+    {
+        return Cache::remember(self::CACHE_KEY.'.public', 300, fn () => DB::table('settings')->where('is_secret', false)->pluck('key')->all());
     }
 }

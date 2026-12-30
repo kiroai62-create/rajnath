@@ -1,6 +1,7 @@
 @php use App\Http\Controllers\Admin\BroadcastController; @endphp
 <x-layouts.admin title="Send notifications">
     <p class="max-w-3xl text-sm text-ink-600">Send a message to all <strong>{{ number_format($audience) }}</strong> customers: it appears in the app inbox and on their account page, as a phone notification on {{ number_format($devices) }} {{ $devices === 1 ? 'device' : 'devices' }}, and by email.
+        <span class="block">Active customers: {{ number_format($counts['all']) }} in total · {{ number_format($counts['app']) }} app users · {{ number_format($counts['web']) }} website-only.</span>
         @unless ($pushReady)<span class="text-danger-700">Phone notifications are not set up yet (<a href="{{ route('admin.push.edit') }}">Push notifications</a>); the inbox and email still work.</span>@endunless</p>
 
     <div class="mt-6 grid max-w-6xl gap-6 xl:grid-cols-2">
@@ -12,12 +13,13 @@
                 @error('topic')<p class="field-error" role="alert">{{ $message }}</p>@enderror</div>
             <x-select name="language" label="Language" :options="['en' => 'English', 'hi' => 'हिन्दी', 'both' => 'Hindi + English']" :value="old('language', 'en')" />
             <input type="hidden" name="kind" value="{{ old('kind', 'offer') }}"><input type="hidden" name="link" value="{{ old('link') }}">
-            @if (! $aiReady)<p class="text-sm text-danger-700">AI is off. Add a key in <a href="{{ route('admin.assistant.edit') }}">AI assistant</a>.</p>@endif
+            @if (! $aiReady)<p class="text-sm text-danger-700">AI is off. Add a key in <a href="{{ route('admin.assistant.edit') }}">AI control centre</a>.</p>@endif
             <button class="btn-gold" @disabled(! $aiReady)>Write a draft</button>
         </form>
 
         <form method="POST" action="{{ route('admin.broadcast.send') }}" class="card space-y-4 p-5 sm:p-6" aria-labelledby="msg-h">
             @csrf
+            <input type="hidden" name="nonce" value="{{ \Illuminate\Support\Str::random(32) }}">
             <h2 id="msg-h" class="text-lg">Message</h2>
             <x-field name="title" label="Title" :value="old('title')" maxlength="80" required placeholder="Diwali puja bookings are open 🪔" />
             <div><label for="f-body" class="field-label">Text</label><textarea id="f-body" name="body" rows="4" maxlength="300" class="input" required>{{ old('body') }}</textarea>
@@ -26,16 +28,19 @@
             <x-field name="link" label="Opens (optional)" :value="old('link')" placeholder="/services?family=puja" hint="A website page (/…), https:// link, or an app screen such as app:puja, app:store, app:product/ruby-manik." />
             <x-select name="audience" label="Send to" :options="BroadcastController::AUDIENCES" :value="old('audience', 'all')" />
             <x-field name="customer" label="Customer's email or mobile (for One customer)" :value="old('customer')" placeholder="ramesh@example.com or 98765 43210" />
+            @php $channels = old('channels', session()->hasOldInput() ? [] : ['push', 'email']); @endphp
             <fieldset><legend class="field-label">How</legend>
                 <div class="flex flex-wrap gap-4 text-sm">
                     <label class="flex items-center gap-2"><input type="checkbox" checked disabled class="size-4"> Inbox (app and website account)</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" name="channels[]" value="push" @checked(in_array('push', old('channels', ['push', 'email']), true)) class="size-4 accent-ink-900"> Phone notification (app)</label>
-                    <label class="flex items-center gap-2"><input type="checkbox" name="channels[]" value="email" @checked(in_array('email', old('channels', ['push', 'email']), true)) class="size-4 accent-ink-900"> Email (website and app customers)</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" name="channels[]" value="push" @checked(in_array('push', $channels, true)) class="size-4 accent-ink-900"> Phone notification (app)</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" name="channels[]" value="email" @checked(in_array('email', $channels, true)) class="size-4 accent-ink-900"> Email (website and app customers)</label>
                 </div>
+                @error('channels')<p class="field-error" role="alert">{{ $message }}</p>@enderror
             </fieldset>
-            <label class="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" name="confirm" value="1" class="mt-1 size-4 accent-ink-900"> <span>Send now to the customers chosen above ({{ number_format($audience) }} in total). This cannot be undone.</span></label>
+            <label class="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" name="confirm" value="1" class="mt-1 size-4 accent-ink-900"> <span>Send now to the customers chosen above (see the numbers at the top of the page). This cannot be undone.</span></label>
             @error('customer')<p class="field-error">{{ $message }}</p>@enderror
             @error('confirm')<p class="field-error">{{ $message }}</p>@enderror
+            @error('nonce')<p class="field-error">{{ $message }}</p>@enderror
             <button class="btn-primary">Send message</button>
         </form>
     </div>

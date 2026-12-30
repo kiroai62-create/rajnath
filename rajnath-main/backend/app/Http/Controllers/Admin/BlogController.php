@@ -44,10 +44,14 @@ class BlogController extends Controller
         return view('admin.blog.edit', ['p' => $p, 'preview' => $p ? Blog::html($p->body) : null]);
     }
 
+    /** Authors save drafts; a live (published) article is only changed by someone with content.publish. */
     public function save(Request $request, ?string $ref = null): RedirectResponse
     {
         $this->authorize('content.author');
         $p = $ref ? $this->post($ref) : null;
+        if ($p && $p->status === 'published' && ! $request->user()->can('content.publish')) {
+            return back()->withInput()->withErrors(['title' => 'This article is live on the website. Only a content publisher can change it; ask them to move it back to draft first.']);
+        }
         $d = $request->validate([
             'title' => ['required', 'string', 'max:200'], 'title_hi' => ['nullable', 'string', 'max:200'],
             'slug' => ['nullable', 'string', 'max:160', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/'],

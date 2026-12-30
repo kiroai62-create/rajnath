@@ -5,7 +5,7 @@
                 <li><a href="{{ route('admin.enquiries.index', ['status' => $k, 'source' => $source ?: null]) }}" @class(['btn px-4', 'bg-ink-900 text-white' => $status === $k, 'border border-ink-200 bg-white text-ink-800' => $status !== $k]) @if ($status === $k) aria-current="page" @endif>{{ $l }}@if ($k !== 'all') ({{ $counts[$k] ?? 0 }})@endif</a></li>
             @endforeach
         </ul></nav>
-        @can('bookings.manage')<a href="{{ route('admin.enquiries.export', ['status' => $status]) }}" class="btn-outline">Export CSV</a>@endcan
+        @can('bookings.manage')<a href="{{ route('admin.enquiries.export', ['status' => $status, 'source' => $source ?: null]) }}" class="btn-outline">Export CSV</a>@endcan
     </div>
     <nav aria-label="Filter by source" class="mt-3"><ul class="flex flex-wrap gap-2 text-sm">
         <li><a href="{{ route('admin.enquiries.index', ['status' => $status]) }}" @class(['chip', 'bg-ink-900 text-white' => $source === ''])>All sources</a></li>

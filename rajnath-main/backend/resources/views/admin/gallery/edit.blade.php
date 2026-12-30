@@ -71,7 +71,7 @@
                                 <button class="btn-outline ml-auto px-3">Save</button>
                             </div>
                         </form>
-                        <form method="POST" action="{{ route('admin.gallery.item.destroy', [$album->ref, $i->id]) }}" class="px-3 pb-3" onsubmit="return confirm('Remove this from the album?')">
+                        <form method="POST" action="{{ route('admin.gallery.item.destroy', [$album->ref, $i->id]) }}" class="px-3 pb-3" data-confirm="Remove this from the album?">
                             @csrf @method('DELETE')<button class="btn-ghost px-2 text-sm text-danger-700">Remove</button>
                         </form>
                     </li>
@@ -107,7 +107,7 @@
                 <button class="btn-primary w-full">Save album</button>
             </form>
             @can('content.publish')
-                <form method="POST" action="{{ route('admin.gallery.destroy', $album->ref) }}" class="card p-5" onsubmit="return confirm('Delete this album and all its photos? This cannot be undone.')">
+                <form method="POST" action="{{ route('admin.gallery.destroy', $album->ref) }}" class="card p-5" data-confirm="Delete this album and all its photos? This cannot be undone.">
                     @csrf @method('DELETE')
                     <button class="btn-ghost w-full text-danger-700">Delete album</button>
                 </form>

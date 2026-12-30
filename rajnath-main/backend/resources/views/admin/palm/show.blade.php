@@ -8,12 +8,22 @@
                 <div class="mt-4 grid grid-cols-2 gap-2">@foreach (['left' => 'Left palm', 'right' => 'Right palm'] as $s => $l)
                     <a href="{{ route('palm.photo', [$r->ref, $s]) }}" target="_blank" rel="noopener"><img src="{{ route('palm.photo', [$r->ref, $s]) }}" alt="{{ $l }}" class="aspect-[3/4] w-full rounded-xl object-cover"><span class="text-xs">{{ $l }} (open full size)</span></a>
                 @endforeach</div>
-            @elseif ($r->photos_purged_at)<p class="mt-4 text-ink-600">Photos deleted under the retention policy.</p>@endif
+            @elseif ($r->photos_purged_at)<p class="mt-4 text-ink-600">{{ $r->status === 'cancelled' ? 'Photos deleted when the reading was cancelled.' : 'Photos deleted under the retention policy.' }}</p>@endif
             @if (in_array($r->status, ['submitted', 'in_review']))
                 @if (! $r->assigned_to)<form method="POST" action="{{ route('admin.palm.claim', $r->ref) }}" class="mt-4">@csrf<button class="btn-outline w-full">Assign to me</button></form>@endif
-                <form method="POST" action="{{ route('admin.palm.need', $r->ref) }}" class="mt-4 space-y-2">@csrf
+                <form method="POST" action="{{ route('admin.palm.need', $r->ref) }}" class="mt-4 space-y-2" data-confirm="Ask the customer for new photos? They are told at once.">@csrf
                     <x-field name="note" label="Ask for new photos — tell the customer why" />
                     <button class="btn-outline w-full">Request new photos</button></form>
+            @endif
+            @if ($r->status === 'cancelled')<p class="mt-4 rounded-xl bg-ivory-100 p-3"><strong>Cancelled.</strong> This reading will not be prepared.</p>
+            @elseif ($r->status !== 'completed')
+                @if ($orderRefunded)<p class="mt-4 rounded-xl border border-red-200 bg-red-50 p-3" role="alert">This order was refunded. Cancel the reading instead of approving it.</p>@endif
+                <details class="mt-4"><summary class="cursor-pointer font-semibold text-danger-700">Cancel this reading</summary>
+                    <form method="POST" action="{{ route('admin.palm.cancel', $r->ref) }}" class="mt-3 space-y-3" data-confirm="Cancel this reading? The photos are deleted, the customer is told and it cannot be reopened.">@csrf
+                        <x-field name="reason" label="Reason (shown to the customer)" required />
+                        <button class="btn-danger w-full">Cancel reading</button>
+                        <p class="text-xs text-ink-600">Issue any refund from Finance › order.</p>
+                    </form></details>
             @endif
         </section>
         <form method="POST" action="{{ route('admin.palm.report', $r->ref) }}" class="card min-w-0 space-y-4 p-5">
@@ -32,7 +42,7 @@
         @if (in_array($r->status, ['submitted', 'in_review']) && $aiReady && $r->left_photo)
             <div class="xl:col-start-2">
                 <x-ai-picker form="ai-palm" :choices="$aiChoices" :default="$aiDefault" :pick="$aiPick" job="palmistry" :busy="$aiBusy">
-                    <form method="POST" id="ai-palm" action="{{ route('admin.palm.ai', $r->ref) }}" @if ($r->ai_drafted_at ?? null) onsubmit="return confirm('Replace the current text with a new AI draft?')" @endif>@csrf<button class="btn-primary min-h-10" @disabled($aiBusy)>{{ ($r->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI from the photos' }}</button></form>
+                    <form method="POST" id="ai-palm" action="{{ route('admin.palm.ai', $r->ref) }}" @if ($r->ai_drafted_at ?? null) data-confirm="Replace the current text with a new AI draft?" @endif>@csrf<button class="btn-primary min-h-10" @disabled($aiBusy)>{{ ($r->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI from the photos' }}</button></form>
                 </x-ai-picker>
                 <p class="mt-2 text-xs text-ink-600">Only AIs with a model that reads photos are listed (set “Model for photos” per provider in Admin › AI).</p>
             </div>

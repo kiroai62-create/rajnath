@@ -29,7 +29,8 @@
             <x-field name="origin" label="Origin" :value="$p?->origin" placeholder="Sri Lanka" />
             <div class="sm:col-span-2"><x-field name="certification" label="Certificate (lab and number, as on the certificate)" :value="$p?->certification" /></div>
             <x-field name="price" label="Price (₹, incl. shipping)" :value="$p ? $p->price_minor / 100 : null" inputmode="decimal" required hint="Changing price needs price permission." />
-            <x-field name="stock" label="Stock" type="number" min="0" :value="$p?->stock ?? 1" required />
+            <x-field name="stock" label="Stock" type="number" min="0" :value="$p?->stock ?? 1" required hint="Orders placed while you edit are kept: only your change to this number is applied." />
+            @if ($p)<input type="hidden" name="stock_seen" value="{{ old('stock_seen', $p->stock) }}">@endif
             <x-field name="max_per_order" label="Max per order" type="number" min="1" max="10" :value="$p?->max_per_order ?? 1" required />
             <x-field name="sort" label="Order" type="number" :value="$p?->sort ?? 0" />
             <x-field name="ship_weight_g" label="Packed parcel weight (g)" type="number" min="10" :value="$p?->ship_weight_g ?? 200" hint="Used to book the courier." />

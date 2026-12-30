@@ -23,6 +23,7 @@ use Throwable;
 class Meetings
 {
     public const PROVIDERS = ['livekit' => 'In-app call (LiveKit)', 'zoom' => 'Zoom', 'google_meet' => 'Google Meet', 'manual' => 'Manual link'];
+
     public const ONLINE_MODES = ['audio', 'video'];
 
     public function __construct(private SettingsRepository $settings) {}
@@ -125,9 +126,12 @@ class Meetings
     }
 
     // ---------------- Zoom (Server-to-Server OAuth) ----------------
+    /** Server-to-Server OAuth token, cached per credential set so a changed secret or account ID is used at once. */
     public function zoomToken(): string
     {
-        return Cache::remember('zoom:token:'.md5((string) $this->settings->get('calling.zoom.client_id')), now()->addMinutes(50), function () {
+        $key = 'zoom:token:'.md5(implode('|', array_map(fn ($k) => (string) $this->settings->get("calling.zoom.$k"), ['client_id', 'client_secret', 'account_id'])));
+
+        return Cache::remember($key, now()->addMinutes(50), function () {
             $res = Http::asForm()->withBasicAuth((string) $this->settings->get('calling.zoom.client_id'), (string) $this->settings->get('calling.zoom.client_secret'))->timeout(10)
                 ->post('https://zoom.us/oauth/token', ['grant_type' => 'account_credentials', 'account_id' => (string) $this->settings->get('calling.zoom.account_id')]);
             if (! $res->successful() || ! $res->json('access_token')) {
@@ -182,12 +186,12 @@ class Meetings
             throw new RuntimeException('Google did not give access: '.($res->json('error_description') ?? $res->json('error') ?? $res->status()));
         }
         $this->settings->set('calling.google.refresh_token', $res->json('refresh_token'), secret: true, group: 'calling');
-        Cache::forget('google:token');
+        Cache::forget($this->googleCacheKey());
     }
 
     public function googleToken(): string
     {
-        return Cache::remember('google:token', now()->addMinutes(50), function () {
+        return Cache::remember($this->googleCacheKey(), now()->addMinutes(50), function () {
             $res = Http::asForm()->timeout(10)->post('https://oauth2.googleapis.com/token', ['client_id' => $this->settings->get('calling.google.client_id'),
                 'client_secret' => $this->settings->get('calling.google.client_secret'), 'refresh_token' => $this->settings->get('calling.google.refresh_token'), 'grant_type' => 'refresh_token']);
             if (! $res->successful() || ! $res->json('access_token')) {
@@ -196,6 +200,12 @@ class Meetings
 
             return $res->json('access_token');
         });
+    }
+
+    /** Access-token cache key for the current client and refresh token, so changed credentials never reuse an old token. */
+    private function googleCacheKey(): string
+    {
+        return 'google:token:'.md5(implode('|', array_map(fn ($k) => (string) $this->settings->get("calling.google.$k"), ['client_id', 'client_secret', 'refresh_token'])));
     }
 
     private function google(string $method, string $path, array $body = []): array

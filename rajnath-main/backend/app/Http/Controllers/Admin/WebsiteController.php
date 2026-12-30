@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Support\Audit\AuditLogger;
 use App\Support\Navigation;
 use App\Support\Settings\SettingsRepository;
 use App\Support\SiteContent;
@@ -21,13 +22,13 @@ class WebsiteController extends Controller
         return view('admin.website.edit', ['web' => $site]);
     }
 
-    public function update(Request $request, SettingsRepository $settings): RedirectResponse
+    public function update(Request $request, SettingsRepository $settings, AuditLogger $audit): RedirectResponse
     {
         $this->authorize('content.publish');
         $keys = array_keys(SiteContent::SECTIONS);
         $d = $request->validate([
             'announce_on' => ['nullable', 'boolean'], 'announce_text' => ['nullable', 'string', 'max:200'],
-            'announce_link' => ['nullable', 'string', 'max:255', 'regex:#^(https://|/)#'], 'announce_cta' => ['nullable', 'string', 'max:40'],
+            'announce_link' => ['nullable', 'string', 'max:255', 'regex:#^(https://|/(?![/\\\\]))#'], 'announce_cta' => ['nullable', 'string', 'max:40'],
             'utility_on' => ['nullable', 'boolean'], 'utility_text' => ['nullable', 'string', 'max:160'],
             'sections' => ['nullable', 'array'], 'sections.*' => [Rule::in($keys)],
             'order' => ['nullable', 'array'], 'order.*' => ['nullable', 'integer', 'min:1', 'max:99'],
@@ -39,12 +40,17 @@ class WebsiteController extends Controller
             'site.utility_on' => (bool) ($d['utility_on'] ?? false), 'site.utility_text' => $d['utility_text'] ?? null,
             'site.home_hidden' => array_values(array_diff($keys, $d['sections'] ?? [])), 'site.home_order' => $order,
         ];
+        $changed = [];
         foreach ($values as $k => $v) {
             if ($settings->get($k) !== $v) {
                 $settings->set($k, $v, false, 'site');
+                $changed[] = $k;
             }
         }
         Navigation::forget();
+        if ($changed) {
+            $audit->record('website.updated', null, ['changed' => $changed]);
+        }
 
         return back()->with('status', 'Website settings saved. The home page shows them now.');
     }

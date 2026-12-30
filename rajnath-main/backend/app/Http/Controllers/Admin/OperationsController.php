@@ -21,10 +21,12 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /** Admin: availability & bookings, suppliers & puja fulfilment, report writing, support, Rashifal. */
 class OperationsController extends Controller
@@ -44,9 +46,10 @@ class OperationsController extends Controller
     {
         $this->authorize('bookings.view');
 
+        // Hours and leave of Acharya Ji (resource 0); practitioners manage their own in Admin › Practice.
         return view('admin.ops.bookings', [
-            'rules' => DB::table('availability_rules')->orderBy('weekday')->orderBy('start_local')->get(),
-            'leave' => DB::table('availability_exceptions')->where('date', '>=', now('Asia/Kolkata')->toDateString())->orderBy('date')->get(),
+            'rules' => DB::table('availability_rules')->where('resource_key', 0)->orderBy('weekday')->orderBy('start_local')->get(),
+            'leave' => DB::table('availability_exceptions')->where('resource_key', 0)->where('date', '>=', now('Asia/Kolkata')->toDateString())->orderBy('date')->get(),
             'upcoming' => DB::table('bookings as b')->join('users as u', 'u.id', '=', 'b.user_id')->join('offering_variants as v', 'v.id', '=', 'b.variant_id')
                 ->whereIn('b.status', ['confirmed'])->orderBy('b.start_utc')->select('b.*', 'u.name as customer', 'v.name as variant')
                 ->selectSub(DB::table('call_logs')->whereColumn('booking_id', 'b.id')->selectRaw('count(*)'), 'call_events')->limit(100)->get(),
@@ -61,7 +64,12 @@ class OperationsController extends Controller
     {
         $this->authorize('bookings.manage');
         $d = $request->validate(['weekday' => ['required', 'integer', 'between:0,6'], 'start_local' => ['required', 'date_format:H:i'], 'end_local' => ['required', 'date_format:H:i', 'after:start_local'], 'slot_minutes' => ['required', Rule::in([15, 30, 45, 60])]]);
-        DB::table('availability_rules')->insert($d + ['active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $overlap = DB::table('availability_rules')->where('resource_key', 0)->where('weekday', $d['weekday'])->where('active', true)
+            ->where('start_local', '<', $d['end_local'])->where('end_local', '>', $d['start_local'])->exists();
+        if ($overlap) {
+            throw ValidationException::withMessages(['start_local' => 'These hours overlap hours already set for that day. Remove those first or choose other times.']);
+        }
+        DB::table('availability_rules')->insert($d + ['resource_key' => 0, 'active' => true, 'created_at' => now(), 'updated_at' => now()]);
         $this->audit->record('booking.rule_added', null, $d);
 
         return back()->with('status', 'Working hours added.');
@@ -70,7 +78,7 @@ class OperationsController extends Controller
     public function deleteRule(int $id): RedirectResponse
     {
         $this->authorize('bookings.manage');
-        DB::table('availability_rules')->where('id', $id)->delete();
+        abort_unless(DB::table('availability_rules')->where('id', $id)->where('resource_key', 0)->delete(), 404);
         $this->audit->record('booking.rule_deleted', null, ['id' => $id]);
 
         return back()->with('status', 'Removed. Existing bookings are not affected.');
@@ -79,10 +87,23 @@ class OperationsController extends Controller
     public function addLeave(Request $request): RedirectResponse
     {
         $this->authorize('bookings.manage');
-        $d = $request->validate(['date' => ['required', 'date_format:Y-m-d', 'after_or_equal:today', 'unique:availability_exceptions,date'], 'reason' => ['nullable', 'string', 'max:120']]);
-        DB::table('availability_exceptions')->insert($d + ['created_at' => now(), 'updated_at' => now()]);
+        $d = $request->validate(['date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.now('Asia/Kolkata')->toDateString(), Rule::unique('availability_exceptions')->where('resource_key', 0)],
+            'reason' => ['nullable', 'string', 'max:120']], ['date.unique' => 'This day is already a leave day.']);
+        DB::table('availability_exceptions')->insert($d + ['resource_key' => 0, 'created_at' => now(), 'updated_at' => now()]);
+        $this->audit->record('booking.leave_added', null, $d);
 
         return back()->with('status', 'Leave day added. New bookings are blocked on that date; check existing bookings below.');
+    }
+
+    public function deleteLeave(int $id): RedirectResponse
+    {
+        $this->authorize('bookings.manage');
+        $l = DB::table('availability_exceptions')->where('id', $id)->where('resource_key', 0)->first();
+        abort_unless($l, 404);
+        DB::table('availability_exceptions')->where('id', $l->id)->delete();
+        $this->audit->record('booking.leave_deleted', null, ['id' => $l->id, 'date' => substr((string) $l->date, 0, 10)]);
+
+        return back()->with('status', 'Leave day removed. Customers can book that day again.');
     }
 
     public function updateBooking(Request $request, string $ref, Slots $slots): RedirectResponse
@@ -146,6 +167,7 @@ class OperationsController extends Controller
             'offerings' => ['nullable', 'array'], 'offerings.*' => ['integer', 'exists:offerings,id']]);
         $row = ['kind' => $d['kind'], 'name' => $d['name'], 'contact_name' => $d['contact_name'] ?? null, 'phone' => $d['phone'] ?? null, 'city' => $d['city'] ?? null,
             'authorized_until' => $d['authorized_until'] ?? null, 'active' => (bool) ($d['active'] ?? false), 'updated_at' => now()];
+        $oldDoc = ! empty($d['id']) && $request->hasFile('authorization') ? DB::table('suppliers')->where('id', $d['id'])->value('authorization_doc') : null;
         if ($request->hasFile('authorization')) {
             // Uploading the signed authorisation records who verified it and when.
             $row['authorization_doc'] = PujaBookings::storeAuthorization($request->file('authorization'));
@@ -164,9 +186,24 @@ class OperationsController extends Controller
                 DB::table('offering_supplier')->insert(['offering_id' => $oid, 'supplier_id' => $id]);
             }
         });
+        if ($oldDoc && $oldDoc !== ($row['authorization_doc'] ?? null)) {
+            Storage::disk(PujaBookings::DISK)->delete($oldDoc);
+        }
         $this->audit->record('supplier.saved', null, ['supplier' => $id, 'offerings' => count($d['offerings'] ?? []), 'authorization_uploaded' => $request->hasFile('authorization')]);
 
         return back()->with('status', 'Priest / temple saved.');
+    }
+
+    /** The signed authorisation a priest or temple uploaded, shown inline from the private disk (audited, never cached). */
+    public function supplierAuthorization(string $ref): StreamedResponse
+    {
+        $this->authorize('suppliers.manage');
+        $s = $this->row('suppliers', $ref);
+        abort_unless($s->authorization_doc && Storage::disk(PujaBookings::DISK)->exists($s->authorization_doc), 404);
+        $this->audit->record('supplier.authorization_viewed', null, ['supplier' => $s->ref]);
+
+        return Storage::disk(PujaBookings::DISK)->response($s->authorization_doc, 'authorisation-'.substr($s->ref, -8).'.'.pathinfo($s->authorization_doc, PATHINFO_EXTENSION),
+            ['Cache-Control' => 'no-store, private', 'X-Content-Type-Options' => 'nosniff'], 'inline');
     }
 
     // ---------- Puja fulfilment ----------
@@ -186,6 +223,7 @@ class OperationsController extends Controller
         $this->audit->record('puja.viewed', null, ['booking' => $ref]);
 
         return view('admin.ops.puja', ['b' => $b, 'sankalp' => PujaBookings::sankalp($b), 'evidence' => $b->evidence ? json_decode($b->evidence, true) : null,
+            'order' => $b->order_id ? DB::table('orders')->where('id', $b->order_id)->first(['ref', 'status']) : null,
             'title' => DB::table('offering_translations')->where('offering_id', $b->offering_id)->where('locale', 'en')->value('title'), 'customer' => DB::table('users')->find($b->user_id),
             'suppliers' => DB::table('suppliers')->join('offering_supplier', 'offering_supplier.supplier_id', '=', 'suppliers.id')->where('offering_supplier.offering_id', $b->offering_id)->get(['suppliers.*'])->filter(fn ($s) => PujaBookings::supplierOk($s))]);
     }
@@ -225,6 +263,7 @@ class OperationsController extends Controller
     {
         $this->authorize('reports.fulfil');
         $j = $this->row('report_jobs', $ref);
+        $this->audit->record('report.viewed', null, ['job' => $j->ref]);
 
         $order = DB::table('orders')->find($j->order_id);
         $reportAi = app(AiProviders::class)->withPurpose('report');
@@ -313,6 +352,16 @@ class OperationsController extends Controller
         return back()->with('status', $d['action'] === 'complete' ? 'Report approved and sent to the customer (email, app and WhatsApp).' : 'Draft saved.');
     }
 
+    /** Cancels a report that will not be prepared (any state except completed); the reason is shown to the customer. */
+    public function cancelReport(Request $request, string $ref, ReportJobs $jobs): RedirectResponse
+    {
+        $this->authorize('reports.fulfil');
+        $reason = $request->validate(['reason' => ['required', 'string', 'max:300']])['reason'];
+        $jobs->cancel($this->row('report_jobs', $ref), $reason, $request->user());
+
+        return back()->with('status', 'Report cancelled and the customer told. Issue any refund from Finance › order.');
+    }
+
     // ---------- Support ----------
     public function tickets(Request $request): View
     {
@@ -327,6 +376,7 @@ class OperationsController extends Controller
     {
         $this->authorize('support.view');
         $t = $this->row('tickets', $ref);
+        $this->audit->record('ticket.viewed', null, ['ticket' => $t->ref]);
 
         return view('admin.ops.ticket', ['t' => $t, 'customer' => DB::table('users')->find($t->user_id), 'order' => $t->order_id ? DB::table('orders')->find($t->order_id) : null,
             'messages' => DB::table('ticket_messages as m')->join('users as u', 'u.id', '=', 'm.author_id')->where('m.ticket_id', $t->id)->orderBy('m.id')->get(['m.*', 'u.name', 'u.kind'])]);
@@ -390,11 +440,17 @@ class OperationsController extends Controller
         $this->authorize('content.publish');
         $h = DB::table('horoscopes')->find($id);
         abort_unless($h, 404);
-        $a = $request->validate(['decision' => ['required', Rule::in(['publish', 'reject'])]])['decision'];
+        $d = $request->validate(['decision' => ['required', Rule::in(['publish', 'reject'])], 'version' => ['required', 'integer']]);
+        $a = $d['decision'];
         if ($h->author_id === $request->user()->id) {
             throw ValidationException::withMessages(['decision' => 'A different person must review and publish what you wrote.']);
         }
-        DB::table('horoscopes')->where('id', $id)->update(['status' => $a === 'publish' ? 'published' : 'rejected', 'reviewer_id' => $request->user()->id, 'published_at' => $a === 'publish' ? now() : null, 'updated_at' => now()]);
+        // Only the draft version the reviewer read can be decided; a newer save or an earlier decision wins.
+        $n = $h->status !== 'draft' ? 0 : DB::table('horoscopes')->where('id', $id)->where('status', 'draft')->where('version', (int) $d['version'])
+            ->update(['status' => $a === 'publish' ? 'published' : 'rejected', 'reviewer_id' => $request->user()->id, 'published_at' => $a === 'publish' ? now() : null, 'updated_at' => now()]);
+        if (! $n) {
+            throw ValidationException::withMessages(['decision' => 'This entry was changed or decided meanwhile. Reload the page and read it again.']);
+        }
         $this->audit->record('content.horoscope_'.$a, null, ['id' => $id]);
 
         return back()->with('status', $a === 'publish' ? 'Published.' : 'Rejected.');

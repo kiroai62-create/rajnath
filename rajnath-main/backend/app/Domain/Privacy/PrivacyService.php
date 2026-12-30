@@ -2,11 +2,13 @@
 
 namespace App\Domain\Privacy;
 
+use App\Domain\Palmistry\PalmReadings;
 use App\Domain\Reviews\Reviews;
 use App\Models\BirthProfile;
 use App\Models\ToolRun;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -16,18 +18,22 @@ use Illuminate\Support\Str;
  * Self-service data export and account deletion.
  *
  * Deletion = anonymisation that actually removes personal data:
- *   - name/email/phone erased; birth profiles, palm photos, puja sankalp/proof, sessions, tokens deleted
- *   - enquiries, tickets and report texts stripped of personal content
+ *   - name/email/phone erased; birth profiles, palm photos (also those sent at checkout), puja sankalp/proof,
+ *     WhatsApp chats, sessions and tokens deleted
+ *   - enquiries and puja requests (also those sent as a guest or on WhatsApp with the same mobile), tickets,
+ *     report texts and delivery addresses stripped of personal content
  *   - orders, payments, refunds and ledger entries are KEPT (amounts and dates only) because tax and
- *     accounting law requires them; they no longer point to a named person.
- * Blocked while money or services are in progress, so nothing paid is lost.
+ *     accounting law requires them; the details given at checkout are removed from the order snapshot.
+ * Blocked while money or services are in progress, so nothing paid is lost. Work still waiting for the
+ * customer (birth details, palm photos) and work for fully refunded orders does not block; it is cancelled.
  * Backups: deleted data disappears from backups as they rotate (14 days, deploy/backup.sh).
  */
 class PrivacyService
 {
     public function __construct(private AuditLogger $audit) {}
 
-    public function export(User $u): array
+    /** @param  bool  $byStaff  staff download it for the customer: audited by the caller, no customer case is recorded */
+    public function export(User $u, bool $byStaff = false): array
     {
         $data = [
             'generated_at' => now()->toIso8601ZuluString(),
@@ -52,8 +58,10 @@ class PrivacyService
             'puja_requests' => DB::table('puja_requests')->where('user_id', $u->id)->get(['ref', 'puja_type', 'purpose', 'mode', 'preferred_date', 'status', 'scheduled_at', 'created_at']),
             'puja_bookings' => DB::table('puja_bookings')->where('user_id', $u->id)->get()->map(fn ($b) => ['ref' => $b->ref, 'status' => $b->status, 'sankalp' => $b->sankalp ? json_decode(Crypt::decryptString($b->sankalp), true) : null, 'scheduled_at' => $b->scheduled_at]),
         ];
-        DB::table('privacy_requests')->insert(['ref' => (string) Str::ulid(), 'user_id' => $u->id, 'type' => 'export', 'status' => 'completed', 'case_status' => 'closed', 'closed_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
-        $this->audit->record('privacy.exported', $u, [], $u);
+        if (! $byStaff) {
+            DB::table('privacy_requests')->insert(['ref' => (string) Str::ulid(), 'user_id' => $u->id, 'type' => 'export', 'status' => 'completed', 'case_status' => 'closed', 'closed_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+            $this->audit->record('privacy.exported', $u, [], $u);
+        }
 
         return $data;
     }
@@ -71,10 +79,12 @@ class PrivacyService
         if (DB::table('bookings')->where('user_id', $u->id)->whereIn('status', ['held', 'confirmed'])->where('end_utc', '>', now())->exists()) {
             $r[] = 'You have an upcoming consultation. Cancel it or wait until it is over.';
         }
-        if (DB::table('puja_bookings')->where('user_id', $u->id)->whereNotIn('status', ['completed', 'cancelled'])->exists()) {
+        $open = fn (string $table, array $closed) => DB::table($table)->where('user_id', $u->id)->whereNotIn('status', $closed)
+            ->where(fn ($q) => $q->whereNull('order_id')->orWhereNotIn('order_id', DB::table('orders')->where('user_id', $u->id)->where('status', 'refunded')->select('id')))->exists();
+        if ($open('puja_bookings', ['completed', 'cancelled'])) {
             $r[] = 'A puja booking is still in progress.';
         }
-        if (DB::table('report_jobs')->where('user_id', $u->id)->where('status', '!=', 'completed')->exists() || DB::table('palm_readings')->where('user_id', $u->id)->where('status', '!=', 'completed')->exists()) {
+        if ($open('report_jobs', ['completed', 'cancelled', 'awaiting_details']) || $open('palm_readings', ['completed', 'cancelled', 'awaiting_photos', 'needs_new_photos'])) {
             $r[] = 'A report you paid for is still being prepared.';
         }
         if (DB::table('shipments')->join('orders', 'orders.id', '=', 'shipments.order_id')->where('orders.user_id', $u->id)->whereIn('shipments.status', ['awaiting_dispatch', 'dispatched'])->exists()) {
@@ -111,12 +121,18 @@ class PrivacyService
             return DB::table('privacy_requests')->where('ref', $ref)->first();
         }
         $steps = [];
-        DB::transaction(function () use ($u, &$steps) {
+        $phone = $u->phone_e164;
+        $sameMobile = fn ($q) => $q->where('user_id', $u->id)->when($phone, fn ($q) => $q->orWhere('phone_e164', $phone));
+        DB::transaction(function () use ($u, $sameMobile, &$steps) {
+            // Work still waiting for the customer, or for a refunded order, is never delivered now.
+            DB::table('report_jobs')->where('user_id', $u->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()]);
+            DB::table('palm_readings')->where('user_id', $u->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()]);
+            DB::table('puja_bookings')->where('user_id', $u->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()]);
             $palm = DB::table('palm_readings')->where('user_id', $u->id)->get();
             foreach ($palm as $p) {
-                Storage::disk('local')->deleteDirectory('palm/'.$p->ref);
+                PalmReadings::deletePhotos($p);
             }
-            DB::table('palm_readings')->where('user_id', $u->id)->update(['left_photo' => null, 'right_photo' => null, 'question' => null, 'report' => null, 'staff_note' => null, 'photos_purged_at' => now()]);
+            DB::table('palm_readings')->where('user_id', $u->id)->update(['left_photo' => null, 'right_photo' => null, 'age' => null, 'gender' => null, 'question' => null, 'report' => null, 'staff_note' => null, 'photos_purged_at' => now()]);
             $steps[] = 'palm photos and report text deleted ('.count($palm).')';
             foreach (DB::table('puja_bookings')->where('user_id', $u->id)->get() as $pb) {
                 Storage::disk('local')->deleteDirectory('puja/'.$pb->ref);
@@ -124,16 +140,28 @@ class PrivacyService
             DB::table('puja_bookings')->where('user_id', $u->id)->update(['sankalp' => null, 'evidence' => null, 'customer_note' => null, 'live_link' => null]);
             $steps[] = 'puja sankalp and proof deleted';
             $steps[] = 'birth profiles deleted ('.DB::table('birth_profiles')->where('user_id', $u->id)->delete().')';
-            DB::table('report_jobs')->where('user_id', $u->id)->update(['subjects' => null, 'chart' => null, 'sections' => null, 'question' => null]);
-            DB::table('bookings')->where('user_id', $u->id)->update(['topic' => null, 'birth_profile_id' => null, 'meeting_link' => null]);
-            DB::table('enquiries')->where('user_id', $u->id)->update(['name' => 'Deleted', 'phone_e164' => '+0', 'email' => null, 'message' => null, 'birth_date' => null, 'birth_time' => null, 'birth_place' => null, 'staff_note' => null, 'ip' => null]);
+            DB::table('report_jobs')->where('user_id', $u->id)->update(['subjects' => null, 'chart' => null, 'sections' => null, 'question' => null, 'delivery' => null]);
+            DB::table('bookings')->where('user_id', $u->id)->update(['topic' => null, 'birth_profile_id' => null, 'meeting_link' => null, 'moved_note' => null]);
+            foreach (DB::table('orders')->where('user_id', $u->id)->get(['id', 'snapshot']) as $o) {
+                $snap = json_decode((string) $o->snapshot, true) ?: [];
+                if (isset($snap['details']['palm'])) {
+                    Storage::disk('local')->delete(array_values(array_filter([$snap['details']['palm']['left_photo'] ?? null, $snap['details']['palm']['right_photo'] ?? null])));
+                }
+                DB::table('orders')->where('id', $o->id)->update(['snapshot' => json_encode(Arr::except($snap, ['details']), JSON_UNESCAPED_UNICODE), 'appointment_note' => null]);
+            }
+            $steps[] = 'checkout details (addresses, questions, sankalp) removed from orders';
+            $contacts = DB::table('whatsapp_contacts')->where($sameMobile)->pluck('id');
+            DB::table('whatsapp_messages')->whereIn('contact_id', $contacts)->delete();
+            $steps[] = 'WhatsApp chats deleted ('.DB::table('whatsapp_contacts')->whereIn('id', $contacts)->delete().')';
+            DB::table('enquiries')->where($sameMobile)->update(['name' => 'Deleted', 'phone_e164' => '+0', 'email' => null, 'message' => null, 'whatsapp_answers' => null, 'source_ref' => null,
+                'birth_date' => null, 'birth_time' => null, 'birth_place' => null, 'staff_note' => null, 'ip' => null]);
             $ticketIds = DB::table('tickets')->where('user_id', $u->id)->pluck('id');
             DB::table('ticket_messages')->whereIn('ticket_id', $ticketIds)->update(['body' => '[deleted at customer request]']);
             DB::table('tickets')->whereIn('id', $ticketIds)->update(['subject' => '[deleted]', 'status' => 'closed']);
             foreach (DB::table('shipments')->join('orders', 'orders.id', '=', 'shipments.order_id')->where('orders.user_id', $u->id)->pluck('shipments.id') as $sid) {
                 DB::table('shipments')->where('id', $sid)->update(['address' => Crypt::encryptString(json_encode(['name' => 'Deleted']))]);
             }
-            $steps[] = 'enquiries, tickets, report and delivery details anonymised';
+            $steps[] = 'enquiries (also with the same mobile), tickets, report texts and delivery addresses anonymised';
             $steps[] = 'reviews deleted ('.DB::table('reviews')->where('user_id', $u->id)->delete().')';
             Reviews::forget();
             DB::table('assistant_conversations')->where('user_id', $u->id)->delete();
@@ -142,9 +170,9 @@ class PrivacyService
             $steps[] = 'assistant chats, notifications and push registrations deleted';
             $steps[] = 'calculator history deleted ('.DB::table('tool_runs')->where('user_id', $u->id)->delete().')';
             DB::table('analytics_events')->where('user_id', $u->id)->update(['user_id' => null]);
-            DB::table('puja_requests')->where('user_id', $u->id)->update(['name' => 'Deleted', 'phone_e164' => '+0', 'email' => null, 'address' => null, 'purpose' => null,
+            DB::table('puja_requests')->where($sameMobile)->update(['name' => 'Deleted', 'phone_e164' => '+0', 'email' => null, 'address' => null, 'purpose' => null,
                 'participants' => null, 'gotra' => null, 'birth_date' => null, 'birth_time' => null, 'birth_place' => null, 'message' => null, 'staff_note' => null, 'ip' => null]);
-            $steps[] = 'puja requests anonymised; website visits unlinked from the account';
+            $steps[] = 'puja requests (also with the same mobile) anonymised; website visits unlinked from the account';
             DB::table('otp_challenges')->where('user_id', $u->id)->delete();
             DB::table('sessions')->where('user_id', $u->id)->delete();
             $u->tokens()->delete();
@@ -152,7 +180,7 @@ class PrivacyService
             $u->forceFill(['name' => 'Deleted user', 'email' => null, 'phone_e164' => null, 'email_verified_at' => null, 'phone_verified_at' => null,
                 'notification_prefs' => null, 'status' => 'anonymized', 'remember_token' => null])->save();
             $steps[] = 'name, email and mobile erased';
-            $steps[] = 'kept for tax/accounting law: order amounts, dates and payment references (no name or contact)';
+            $steps[] = 'kept for tax/accounting law: order items, amounts, dates and payment references (no name, contact or checkout details)';
         });
         DB::table('privacy_requests')->insert(['ref' => $ref, 'user_id' => null, 'type' => 'delete', 'status' => 'completed', 'case_status' => 'closed', 'closed_at' => now(),
             'steps' => json_encode($steps), 'created_at' => now(), 'updated_at' => now()]);

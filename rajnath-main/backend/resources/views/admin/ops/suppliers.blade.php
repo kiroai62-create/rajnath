@@ -14,7 +14,8 @@
                     <x-field name="phone" label="Phone" :value="$s?->phone" :id="'p-'.$sid" />
                     <x-field name="city" label="City" :value="$s?->city" :id="'ci-'.$sid" />
                     <x-field name="authorized_until" label="Authorisation valid until" type="date" :value="$s?->authorized_until" :id="'au-'.$sid" />
-                    <div class="sm:col-span-2"><label for="a-{{ $sid }}" class="field-label">Signed authorisation (PDF/JPG/PNG){{ $s?->authorization_doc ? ' — uploaded '.\Illuminate\Support\Carbon::parse($s->verified_at)->format('d M Y') : '' }}</label>
+                    <div class="sm:col-span-2"><label for="a-{{ $sid }}" class="field-label">Signed authorisation (PDF/JPG/PNG){{ $s?->authorization_doc ? ' — uploaded '.\Illuminate\Support\Carbon::parse($s->verified_at, 'UTC')->tz('Asia/Kolkata')->format('d M Y') : '' }}</label>
+                        @if ($s?->authorization_doc)<a href="{{ route('admin.ops.supplier.authorization', $s->ref) }}" target="_blank" rel="noopener" class="text-sm">View uploaded authorisation</a>@endif
                         <input id="a-{{ $sid }}" name="authorization" type="file" accept="application/pdf,image/jpeg,image/png" class="input">@error('authorization')<p class="field-error">{{ $message }}</p>@enderror</div>
                     <fieldset class="sm:col-span-2"><legend class="field-label">Pujas / chadhava they perform</legend>
                         <div class="grid max-h-56 gap-1 overflow-y-auto rounded-xl border border-ink-200 p-3 sm:grid-cols-2">

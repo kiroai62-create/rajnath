@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -49,6 +50,9 @@ class AccountController extends Controller
         $this->checkPassword($user, $data['current_password']);
         $before = $user->email;
         $user->forceFill(['name' => $data['name'], 'email' => strtolower($data['email'])])->save();
+        if ($before !== $user->email) {
+            $this->signOutElsewhere($request, $user);
+        }
         $this->audit->record('staff.profile_changed', $user, ['email_changed' => $before !== $user->email], $user);
 
         return back()->with('status', 'Name and email saved.'.($before !== $user->email ? ' Use the new email next time you sign in.' : ''));
@@ -67,9 +71,10 @@ class AccountController extends Controller
         }
         $user->forceFill(['password' => $data['password'], 'password_changed_at' => now(), 'password_must_change' => false])->save();
         $request->session()->regenerate();
+        $this->signOutElsewhere($request, $user);
         $this->audit->record('staff.password_changed', $user, [], $user);
 
-        return back()->with('status', 'Password changed.');
+        return back()->with('status', 'Password changed. You were signed out on every other device.');
     }
 
     public function enableMfa(Request $request): RedirectResponse
@@ -97,9 +102,17 @@ class AccountController extends Controller
             throw ValidationException::withMessages(['code' => 'The authenticator code is not valid.']);
         }
         $user->forceFill(['mfa_secret' => null, 'mfa_confirmed_at' => null])->save();
+        $this->signOutElsewhere($request, $user);
         $this->audit->record('staff.mfa_disabled', $user, [], $user);
 
         return back()->with('status', 'Two-factor sign-in is off. Only your password is needed to sign in.');
+    }
+
+    /** Ends every other session and revokes all API tokens, keeping only this browser signed in. */
+    private function signOutElsewhere(Request $request, User $user): void
+    {
+        DB::table('sessions')->where('user_id', $user->id)->where('id', '!=', $request->session()->getId())->delete();
+        $user->tokens()->delete();
     }
 
     private function checkPassword(User $user, string $password): void

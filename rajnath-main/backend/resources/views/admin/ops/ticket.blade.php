@@ -2,7 +2,7 @@
     <div class="grid gap-6 xl:grid-cols-[1fr_22rem]">
         <section class="min-w-0">
             <p class="text-sm text-ink-600">{{ $customer->name }} · {{ \App\Domain\Support\Tickets::CATEGORIES[$t->category] ?? '' }} · {{ \App\Domain\Support\Tickets::STATUSES[$t->status] }}
-                @if ($order) · Order <a href="{{ route('admin.finance.order', $order->ref) }}">{{ substr($order->ref, -10) }}</a>@endif</p>
+                @if ($order) · Order @canany(['finance.view', 'refunds.request'])<a href="{{ route('admin.finance.order', $order->ref) }}">{{ substr($order->ref, -10) }}</a>@else{{ substr($order->ref, -10) }}@endcanany @endif</p>
             <ol class="mt-4 space-y-3">
                 @foreach ($messages as $m)
                     <li @class(['card p-4', 'border-gold-200 bg-gold-50' => $m->internal, 'bg-ivory-100' => ! $m->internal && $m->kind === 'staff'])>

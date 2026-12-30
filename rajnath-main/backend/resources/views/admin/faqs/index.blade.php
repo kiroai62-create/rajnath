@@ -15,7 +15,7 @@
                         </div>
                         <button class="btn-outline">Save</button>
                     </form>
-                    <form method="POST" action="{{ route('admin.faqs.destroy', $f->id) }}" class="mt-2">@csrf @method('DELETE')<button class="btn-ghost px-3 text-danger-700">Delete</button></form>
+                    <form method="POST" action="{{ route('admin.faqs.destroy', $f->id) }}" class="mt-2" data-confirm="Delete this question? This cannot be undone.">@csrf @method('DELETE')<button class="btn-ghost px-3 text-danger-700">Delete</button></form>
                     @else
                     <p class="mt-2 text-sm text-ink-700">{{ $f->answer }}</p>
                     @endcan

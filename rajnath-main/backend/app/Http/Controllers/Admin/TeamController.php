@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Domain\Identity\StaffInvitations;
+use App\Domain\Notify\Notifier;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Staff\StaffAuthController;
 use App\Models\User;
@@ -18,14 +19,19 @@ class TeamController extends Controller
 {
     public function __construct(private AuditLogger $audit) {}
 
-    public function index(): View
+    public function index(Request $request): View
     {
         $this->authorize('team.view');
         $staff = User::query()->whereHas('roles')->with('roles')->orderBy('name')->paginate(25);
         $invitations = DB::table('staff_invitations')->whereNull('accepted_at')->whereNull('revoked_at')
             ->where('expires_at', '>', now())->orderByDesc('id')->get();
 
-        return view('admin.team.index', ['staff' => $staff, 'invitations' => $invitations, 'roles' => $this->assignableRoles()]);
+        $actor = $request->user();
+
+        return view('admin.team.index', [
+            'staff' => $staff, 'invitations' => $invitations,
+            'roles' => array_values(array_filter($this->assignableRoles(), fn (string $r) => $this->canGrant($actor, $r))),
+        ]);
     }
 
     public function invite(Request $request, StaffInvitations $inv): RedirectResponse
@@ -33,10 +39,11 @@ class TeamController extends Controller
         $this->authorize('team.manage');
         $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
-            'email' => ['required', 'email', 'max:190'],
+            'email' => ['required', 'email', 'max:190', Rule::unique('users', 'email')],
             'roles' => ['required', 'array', 'min:1'],
             'roles.*' => [Rule::in($this->assignableRoles())],
-        ]);
+        ], ['email.unique' => 'This email already has an account; use Manage.']);
+        $this->guardGrants($request->user(), $data['roles']);
         [, $token] = $inv->create($data['email'], $data['name'], $data['roles'], $request->user());
 
         // Link is displayed once to the inviter; email delivery is added with the SMTP provider (phase 3).
@@ -55,12 +62,12 @@ class TeamController extends Controller
             'roles.*' => [Rule::in($this->assignableRoles())],
         ]);
         $email = strtolower($data['email']);
-        $existing = User::where('email', $email)->first();
-        if ($existing && $existing->isStaff()) {
-            throw ValidationException::withMessages(['email' => 'A staff member with this email already exists. Use "Manage" in the list.']);
+        if (User::where('email', $email)->exists()) {
+            throw ValidationException::withMessages(['email' => 'This email already has an account. Staff use their own email; use "Manage" for existing staff.']);
         }
-        $this->guardOwnerChanges($request->user(), $existing ?? new User, $data['roles']);
-        $user = $existing ?? new User(['email' => $email]);
+        $this->guardOwnerChanges($request->user(), new User, $data['roles']);
+        $this->guardGrants($request->user(), $data['roles']);
+        $user = new User(['email' => $email]);
         $user->name = $data['name'];
         $user->kind = User::KIND_STAFF;
         $user->status = User::STATUS_ACTIVE;
@@ -75,30 +82,46 @@ class TeamController extends Controller
         return back()->with('status', $user->name.' can now sign in at '.route('staff.login').' with '.$email.' and the password you chose (they will be asked to change it).');
     }
 
-    /** Sets a new password for a staff member who forgot theirs; optionally turns their 2FA off (lost phone). */
-    public function resetPassword(Request $request, User $user): RedirectResponse
+    /**
+     * Sets a new password for a staff member who forgot theirs; optionally turns their 2FA off (lost phone).
+     * Only for people whose permissions the actor already holds; turning off someone else's 2FA needs
+     * roles.manage (owners). The person must choose their own password at next sign-in, every other
+     * session and API token is revoked, and they are told by email.
+     */
+    public function resetPassword(Request $request, User $user, Notifier $notifier): RedirectResponse
     {
         $this->authorize('team.manage');
         abort_unless($user->isStaff() || $user->roles()->exists(), 404);
-        if ($user->hasRole('owner') && ! $request->user()->hasRole('owner')) {
+        $actor = $request->user();
+        $self = $user->is($actor);
+        if ($user->hasRole('owner') && ! $actor->hasRole('owner')) {
             abort(403, 'Only an owner can reset an owner\'s password.');
+        }
+        if (! $self && ! $this->covers($actor, $user)) {
+            abort(403, 'You can only reset people whose permissions you hold yourself.');
         }
         $data = $request->validate([
             'password' => ['nullable', 'required_without:disable_mfa', StaffAuthController::passwordRule()],
             'disable_mfa' => ['nullable', 'boolean'],
         ]);
+        if (! empty($data['disable_mfa']) && ! $self && ! $actor->can('roles.manage')) {
+            abort(403, 'Only an owner can turn off another person\'s two-factor sign-in.');
+        }
         $changes = [];
         if (! empty($data['password'])) {
-            $changes += ['password' => $data['password'], 'password_changed_at' => now(), 'password_must_change' => ! $user->is($request->user())];
+            $changes += ['password' => $data['password'], 'password_changed_at' => now(), 'password_must_change' => ! $self];
         }
         if (! empty($data['disable_mfa'])) {
             $changes += ['mfa_secret' => null, 'mfa_confirmed_at' => null];
         }
         $user->forceFill($changes)->save();
-        if (! $user->is($request->user())) {
-            DB::table('sessions')->where('user_id', $user->id)->delete();
-        }
+        DB::table('sessions')->where('user_id', $user->id)->when($self, fn ($q) => $q->where('id', '!=', $request->session()->getId()))->delete();
+        $user->tokens()->delete();
         $this->audit->record('staff.password_reset', $user, ['password' => ! empty($data['password']), 'mfa_off' => ! empty($data['disable_mfa'])]);
+        if (! $self) {
+            $what = implode(' and ', array_filter([! empty($data['password']) ? 'your password was reset' : null, ! empty($data['disable_mfa']) ? 'your two-factor sign-in was turned off' : null]));
+            $notifier->send($user, 'general', 'Your team account was changed', ucfirst($what).' by '.$actor->name.'. You were signed out everywhere. If you did not ask for this, tell an owner at once.', null, route('staff.login'), ['push', 'whatsapp']);
+        }
 
         return back()->with('status', 'Saved for '.$user->name.'.'.(! empty($data['password']) ? ' Share the new password with them privately.' : ''));
     }
@@ -111,13 +134,22 @@ class TeamController extends Controller
         return back()->with('status', 'Invitation revoked.');
     }
 
+    /**
+     * Replaces the roles the actor may manage. Roles outside that set (practitioner, or roles with
+     * permissions the actor lacks) are kept as they are. Nobody changes their own roles.
+     */
     public function updateRoles(Request $request, User $user): RedirectResponse
     {
         $this->authorize('team.manage');
         $data = $request->validate(['roles' => ['array'], 'roles.*' => [Rule::in($this->assignableRoles())]]);
-        $new = $data['roles'] ?? [];
-        $this->guardOwnerChanges($request->user(), $user, $new);
+        if ($user->is($request->user())) {
+            throw ValidationException::withMessages(['roles' => 'You cannot change your own roles. Ask another owner.']);
+        }
         $before = $user->getRoleNames()->all();
+        $kept = array_filter($before, fn (string $r) => ! in_array($r, $this->assignableRoles(), true) || ! $this->canGrant($request->user(), $r));
+        $new = array_values(array_unique([...($data['roles'] ?? []), ...$kept]));
+        $this->guardOwnerChanges($request->user(), $user, $new);
+        $this->guardGrants($request->user(), array_diff($new, $before));
         $user->syncRoles($new);
         $this->audit->record('staff.roles_changed', $user, ['before' => $before, 'after' => $new]);
 
@@ -156,6 +188,35 @@ class TeamController extends Controller
         if ($target->hasRole('owner') && ! in_array('owner', $newRoles, true) && $this->activeOwners() <= 1) {
             throw ValidationException::withMessages(['roles' => 'The last owner cannot lose the owner role.']);
         }
+    }
+
+    /** Rejects roles the actor may not grant or remove (see canGrant). */
+    private function guardGrants(User $actor, array $roles): void
+    {
+        foreach ($roles as $role) {
+            if (! $this->canGrant($actor, $role)) {
+                abort(403, 'You can only give or remove roles whose permissions you hold yourself.');
+            }
+        }
+    }
+
+    /** Owners grant any role; anyone else only a role whose every permission they already hold. */
+    private function canGrant(User $actor, string $role): bool
+    {
+        if ($actor->hasRole('owner')) {
+            return true;
+        }
+        $permissions = config("rbac.roles.$role");
+
+        return is_array($permissions) && ! in_array('*', $permissions, true)
+            && collect($permissions)->every(fn (string $p) => $actor->can($p));
+    }
+
+    /** True when the actor is an owner or holds every permission the target has. */
+    private function covers(User $actor, User $target): bool
+    {
+        return $actor->hasRole('owner')
+            || $target->getRoleNames()->every(fn (string $r) => $this->canGrant($actor, $r));
     }
 
     private function activeOwners(): int

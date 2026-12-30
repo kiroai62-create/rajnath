@@ -21,7 +21,7 @@ class ProductWriter
     public function enhance(object $p, string $instructions = ''): array
     {
         if (! $this->ai->available()) {
-            throw new RuntimeException('AI is not switched on. Add a key in Admin › AI assistant first.');
+            throw new RuntimeException('AI is not switched on. Add a key in Admin › AI & automation › AI control centre first.');
         }
         $current = ProductGuide::for($p);
         $facts = json_encode([

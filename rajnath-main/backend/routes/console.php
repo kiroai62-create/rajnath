@@ -27,7 +27,10 @@ Artisan::command('inspire', function () {
 // Payment reconciliation + ledger invariant check (needs `php artisan schedule:work` or cron).
 Schedule::call(fn () => app(Reconciler::class)->run())->everyTenMinutes()->name('payments-reconcile')->withoutOverlapping();
 Schedule::command('queue:prune-failed --hours=720')->daily();
+// Queue heartbeat: the health page fails when the worker stops answering this probe.
+Schedule::call(fn () => HealthController::probeQueue())->everyMinute()->name('queue-heartbeat')->withoutOverlapping();
 Schedule::command('arj:analytics-prune')->dailyAt('03:10');
+Schedule::command('arj:palm-purge-orphans')->dailyAt('03:25');   // palm photos from checkouts that were never paid
 Schedule::call(fn () => ToolHistory::purgeUnverified() + AiUsage::purge())->dailyAt('03:15')->name('bot-runs-and-ai-log-retention');
 Schedule::command('arj:geoip-import --force')->monthlyOn(3, '04:20');
 Schedule::call(fn () => app(PalmReadings::class)->purgeOldPhotos() + ServiceDetails::purgeUnpaid())->dailyAt('03:30')->name('palm-photo-retention');

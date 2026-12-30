@@ -11,6 +11,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class CustomerController extends Controller
@@ -68,6 +69,9 @@ class CustomerController extends Controller
     {
         $this->authorize('customers.restrict');
         abort_unless($customer->kind === User::KIND_CUSTOMER, 404);
+        if ($customer->status === 'anonymized') {
+            throw ValidationException::withMessages(['reason' => 'This account was deleted at the customer\'s request and cannot be reactivated.']);
+        }
         $data = $request->validate(['status' => ['required', Rule::in([User::STATUS_ACTIVE, User::STATUS_SUSPENDED])], 'reason' => ['required', 'string', 'max:300']]);
         $customer->forceFill(['status' => $data['status']])->save();
         if ($data['status'] === User::STATUS_SUSPENDED) {

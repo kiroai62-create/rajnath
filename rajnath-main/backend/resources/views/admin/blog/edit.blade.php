@@ -28,7 +28,11 @@
             </div>
             <div><label for="f-cover" class="field-label">Cover image (optional, JPG/PNG/WebP)</label><input id="f-cover" name="cover" type="file" accept="image/jpeg,image/png,image/webp" class="input">
                 @if ($p)<img src="/{{ Blog::cover($p) }}" alt="" class="mt-3 h-28 rounded-xl object-cover">@endif</div>
-            <button class="btn-primary">{{ $p ? 'Save' : 'Create draft' }}</button>
+            @if ($p?->status === 'published' && ! auth()->user()->can('content.publish'))
+                <p class="text-sm text-ink-600">This article is live. Only a content publisher can change it.</p>
+            @else
+                <button class="btn-primary">{{ $p ? 'Save' : 'Create draft' }}</button>
+            @endif
         </form>
         @if ($p)
             <section class="card min-w-0 p-5 sm:p-6" aria-labelledby="pv-h">

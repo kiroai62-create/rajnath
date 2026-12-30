@@ -78,6 +78,7 @@ class PujaRequestController extends Controller
         $settings->set('puja_request.types', $types, false, 'puja');
         $settings->set('puja_request.intro', trim((string) ($data['intro'] ?? '')), false, 'puja');
         $settings->set('puja_request.open', (bool) ($data['open'] ?? false), false, 'puja');
+        $this->audit->record('puja_request.settings_saved', null, ['open' => (bool) ($data['open'] ?? false), 'types' => count($types)]);
 
         return back()->with('status', 'Puja request form saved.');
     }
@@ -87,7 +88,9 @@ class PujaRequestController extends Controller
         $this->authorize('bookings.manage');
         $status = (string) $request->query('status', 'all');
         $this->audit->record('puja_request.exported', null, ['status' => $status]);
-        $rows = PujaRequest::query()->when(! in_array($status, ['all', 'upcoming'], true), fn ($w) => $w->where('status', $status))->orderByDesc('id')->cursor();
+        $rows = PujaRequest::query()
+            ->when($status === 'upcoming', fn ($w) => $w->where('status', 'scheduled')->where('scheduled_at', '>=', now()->subDay()))
+            ->when(! in_array($status, ['all', 'upcoming'], true), fn ($w) => $w->where('status', $status))->orderByDesc('id')->cursor();
         $csv = fn ($v) => preg_match('/^[=+\-@\t\r]/', (string) $v) ? "'".$v : (string) $v;
 
         return response()->streamDownload(function () use ($rows, $csv) {
@@ -102,6 +105,6 @@ class PujaRequestController extends Controller
                 ]));
             }
             fclose($out);
-        }, 'puja-requests-'.now()->format('Ymd-His').'.csv', ['Content-Type' => 'text/csv']);
+        }, 'puja-requests-'.now('Asia/Kolkata')->format('Ymd-His').'.csv', ['Content-Type' => 'text/csv']);
     }
 }

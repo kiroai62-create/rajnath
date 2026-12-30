@@ -7,6 +7,7 @@ use App\Domain\Palmistry\PalmDrafter;
 use App\Domain\Palmistry\PalmReadings;
 use App\Http\Controllers\Controller;
 use App\Jobs\DraftPalmWithAi;
+use App\Support\Audit\AuditLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -16,7 +17,7 @@ use Illuminate\View\View;
 
 class PalmAdminController extends Controller
 {
-    public function __construct(private PalmReadings $palm) {}
+    public function __construct(private PalmReadings $palm, private AuditLogger $audit) {}
 
     public function index(Request $request): View
     {
@@ -34,11 +35,13 @@ class PalmAdminController extends Controller
         $this->authorize('reports.fulfil');
         $r = DB::table('palm_readings')->where('ref', $ref)->first();
         abort_unless($r, 404);
+        $this->audit->record('palm.viewed', null, ['reading' => $r->ref]);
 
         $palmAi = app(AiProviders::class)->withPurpose('palm');
         $default = $palmAi->preferred();
 
         return view('admin.palm.show', ['r' => $r, 'report' => $r->report ? json_decode($r->report, true) : [], 'customer' => DB::table('users')->find($r->user_id),
+            'orderRefunded' => $r->order_id && DB::table('orders')->where('id', $r->order_id)->value('status') === 'refunded',
             'aiReady' => app(PalmDrafter::class)->available(), 'aiChoices' => $palmAi->choices(images: true),
             'aiDefault' => $default ? $palmAi->label($default).' · '.$palmAi->visionModel($default) : null,
             'aiPick' => session('ai_pick.palm', ['provider' => '', 'model' => '']), 'aiBusy' => Cache::get(PalmDrafter::busyKey((int) $r->id))]);
@@ -105,6 +108,16 @@ class PalmAdminController extends Controller
         $this->palm->requestNewPhotos($this->find($ref), $note, $request->user());
 
         return back()->with('status', 'Customer asked for new photos.');
+    }
+
+    /** Cancels a reading that will not be prepared (any state except completed); the photos are deleted and the customer is told. */
+    public function cancel(Request $request, string $ref): RedirectResponse
+    {
+        $this->authorize('reports.fulfil');
+        $reason = $request->validate(['reason' => ['required', 'string', 'max:300']])['reason'];
+        $this->palm->cancel($this->find($ref), $reason, $request->user());
+
+        return back()->with('status', 'Reading cancelled and the customer told. Issue any refund from Finance › order.');
     }
 
     private function find(string $ref): object

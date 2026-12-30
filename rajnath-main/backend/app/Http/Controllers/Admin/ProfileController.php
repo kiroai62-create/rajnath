@@ -38,7 +38,7 @@ class ProfileController extends Controller
         ]);
     }
 
-    public function saveText(Request $request, SettingsRepository $settings): RedirectResponse
+    public function saveText(Request $request, SettingsRepository $settings, AuditLogger $audit): RedirectResponse
     {
         $this->authorize('content.publish');
         $rules = [];
@@ -53,6 +53,7 @@ class ProfileController extends Controller
             $rules[self::field($key)] = ['nullable', 'file', 'max:8192'];
         }
         $d = $request->validate($rules);
+        $changed = [];
 
         foreach (Profile::TEXT as $key => [, $default]) {
             $value = trim((string) ($d[self::field($key)] ?? ''));
@@ -60,11 +61,13 @@ class ProfileController extends Controller
             $value = $value === '' || $value === $default ? null : $value;
             if ($settings->get($key) !== $value) {
                 $settings->set($key, $value, false, 'profile');
+                $changed[] = $key;
             }
             if (self::translatable($key)) {
                 $hi = trim((string) ($d[self::field($key, 'hi')] ?? '')) ?: null;
                 if ($settings->get($key.'.hi') !== $hi) {
                     $settings->set($key.'.hi', $hi, false, 'profile');
+                    $changed[] = $key.'.hi';
                 }
             }
         }
@@ -74,9 +77,13 @@ class ProfileController extends Controller
                 $old = $settings->get($key);
                 $settings->set($key, 'uploads/'.$img['path'], false, 'profile');
                 Gallery::deleteFile($old);
+                $changed[] = $key;
             }
         }
         Profile::forget();
+        if ($changed) {
+            $audit->record('profile.text_saved', null, ['changed' => $changed]);
+        }
 
         return redirect()->route('admin.profile.edit')->with('status', 'Profile saved. The website and the app show it now.');
     }

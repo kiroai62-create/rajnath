@@ -70,7 +70,7 @@
                         </summary>
                         @if ($canEdit)
                             @include('admin.profile.entry-form', ['e' => $e, 'section' => $section])
-                            <form method="POST" action="{{ route('admin.profile.entry.destroy', $e->id) }}" class="mt-2" onsubmit="return confirm('Delete this entry?')">@csrf @method('DELETE')<button class="btn-ghost px-3 text-danger-700">Delete</button></form>
+                            <form method="POST" action="{{ route('admin.profile.entry.destroy', $e->id) }}" class="mt-2" data-confirm="Delete this entry?">@csrf @method('DELETE')<button class="btn-ghost px-3 text-danger-700">Delete</button></form>
                         @else
                             <p class="mt-2 text-sm text-ink-700">{{ $e->detail }}</p>
                         @endif

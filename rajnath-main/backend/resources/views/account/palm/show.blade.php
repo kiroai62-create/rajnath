@@ -38,6 +38,8 @@
                 <p class="mt-3 text-xs text-ink-600">Location data and other hidden information in photos are removed when you upload.</p>
             </aside>
         </div>
+    @elseif ($r->status === 'cancelled')
+        <div class="card mt-5 p-6"><p>This palm reading was cancelled and will not be prepared. Your photos have been deleted. Any refund due is processed to your original payment method or wallet.</p></div>
     @elseif ($r->status !== 'completed')
         <div class="card mt-5 p-6"><p>Thank you — we have your photos. Acharya Ji's team is preparing your report and will email you when it is ready.</p>
             @if ($r->left_photo)<div class="mt-4 flex gap-3">@foreach (['left', 'right'] as $s)<img src="{{ route('palm.photo', [$r->ref, $s]) }}" alt="Your {{ $s }} palm" class="h-40 rounded-xl object-cover">@endforeach</div>@endif</div>

@@ -61,9 +61,9 @@
                 @endforelse
             </ol>
             <div class="flex flex-wrap gap-3 border-t border-ink-200/60 pt-4">
-                <form method="POST" action="{{ route('admin.legal.discard', [$kind, $locale]) }}" onsubmit="return confirm('Throw away the draft?')">@csrf @method('DELETE')<button class="btn-ghost text-danger-700">Discard draft</button></form>
+                <form method="POST" action="{{ route('admin.legal.discard', [$kind, $locale]) }}" data-confirm="Throw away the draft?">@csrf @method('DELETE')<button class="btn-ghost text-danger-700">Discard draft</button></form>
                 @if ($current && ! ($locale === 'en' && in_array($kind, ['privacy', 'terms'], true)))
-                    <form method="POST" action="{{ route('admin.legal.unpublish', [$kind, $locale]) }}" onsubmit="return confirm('Take this page off the website?')">@csrf<button class="btn-ghost text-danger-700">Take page down</button></form>
+                    <form method="POST" action="{{ route('admin.legal.unpublish', [$kind, $locale]) }}" data-confirm="Take this page off the website?">@csrf<button class="btn-ghost text-danger-700">Take page down</button></form>
                 @endif
             </div>
         </div>

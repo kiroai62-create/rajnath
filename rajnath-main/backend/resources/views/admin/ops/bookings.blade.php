@@ -15,8 +15,13 @@
                     <div class="mt-3 border-t border-ink-200/60 pt-3">@can('bookings.manage')<form method="POST" action="{{ route('admin.ops.booking', $b->ref) }}" class="flex flex-wrap gap-2">@csrf @method('PUT')
                         <label class="sr-only" for="ml-{{ $b->id }}">Meeting link</label><input id="ml-{{ $b->id }}" name="meeting_link" value="{{ $b->meeting_link }}" placeholder="https://meet…" class="input min-h-10 w-full min-w-0 py-1.5 text-sm sm:w-72">
                         <button class="btn-outline px-3">Save link</button>
-                        <button name="provider" value="livekit" class="btn-ghost px-3">In-app call</button><button name="provider" value="zoom" class="btn-ghost px-3">Zoom</button><button name="provider" value="google_meet" class="btn-ghost px-3">Google Meet</button>
-                        <button name="status" value="completed" class="btn-ghost px-3">Done</button><button name="status" value="no_show" class="btn-ghost px-3">No-show</button></form>
+                        <button name="provider" value="livekit" class="btn-ghost px-3">In-app call</button><button name="provider" value="zoom" class="btn-ghost px-3">Zoom</button><button name="provider" value="google_meet" class="btn-ghost px-3">Google Meet</button></form>
+                        @if (\Illuminate\Support\Carbon::parse($b->start_utc, 'UTC')->isPast())
+                            <form method="POST" action="{{ route('admin.ops.booking', $b->ref) }}" class="mt-2 flex flex-wrap items-center gap-2">@csrf @method('PUT')
+                                <span class="text-sm text-ink-600">Close the consultation:</span>
+                                <button name="status" value="completed" class="btn-ghost px-3" data-confirm="Mark this consultation as done? The customer is asked for a review and this cannot be undone.">Done</button>
+                                <button name="status" value="no_show" class="btn-ghost px-3" data-confirm="Mark the customer as a no-show? This cannot be undone.">No-show</button></form>
+                        @else<p class="mt-2 text-xs text-ink-600">Done / No-show appear once the consultation has started.</p>@endif
                         @if ($b->meeting_provider)<p class="mt-1 text-xs text-ink-600">{{ \App\Domain\Meetings\Meetings::PROVIDERS[$b->meeting_provider] ?? '' }}@if ($b->meeting_provider === 'livekit') · <a href="{{ route('call.join', $b->ref) }}">join</a> · <a href="{{ route('admin.ops.booking.calls', $b->ref) }}">call log{{ $b->call_events ? ' ('.$b->call_events.')' : '' }}</a>@endif</p>@endif
                         @if ($b->meeting_error)<p class="mt-1 text-xs text-danger-700">{{ $b->meeting_error }}</p>@endif
                         <details class="mt-2" @if (old('move_ref') === $b->ref) open @endif><summary class="cursor-pointer text-sm font-semibold text-gold-700">Move / serve today</summary>
@@ -51,7 +56,7 @@
         <section class="space-y-6">
             <div class="card p-5"><h2 class="text-base">Working hours (IST)</h2>
                 <ul class="mt-3 space-y-2 text-sm">@forelse ($rules as $r)<li class="flex items-center justify-between gap-2"><span>{{ $days[$r->weekday] }} {{ substr($r->start_local, 0, 5) }}–{{ substr($r->end_local, 0, 5) }} · {{ $r->slot_minutes }} min</span>
-                    @can('bookings.manage')<form method="POST" action="{{ route('admin.ops.rule.delete', $r->id) }}">@csrf @method('DELETE')<button class="btn-ghost px-2 text-danger-700">Remove</button></form>@endcan</li>
+                    @can('bookings.manage')<form method="POST" action="{{ route('admin.ops.rule.delete', $r->id) }}" data-confirm="Remove these working hours? Existing bookings are not affected.">@csrf @method('DELETE')<button class="btn-ghost px-2 text-danger-700">Remove</button></form>@endcan</li>
                 @empty<li class="text-ink-600">No hours set — customers cannot book online until you add hours.</li>@endforelse</ul>
                 @can('bookings.manage')<form method="POST" action="{{ route('admin.ops.rule') }}" class="mt-4 grid grid-cols-2 gap-2">@csrf
                     <x-select name="weekday" label="Day" :options="$days" /><x-select name="slot_minutes" label="Slot" :options="[30 => '30 min', 15 => '15 min', 45 => '45 min', 60 => '60 min']" />
@@ -59,7 +64,8 @@
                     <button class="btn-primary col-span-2">Add hours</button></form>@endcan
             </div>
             <div class="card p-5"><h2 class="text-base">Leave days</h2>
-                <ul class="mt-2 text-sm">@forelse ($leave as $l)<li>{{ \Illuminate\Support\Carbon::parse($l->date)->format('D, d M Y') }} {{ $l->reason }}</li>@empty<li class="text-ink-600">None.</li>@endforelse</ul>
+                <ul class="mt-2 space-y-1 text-sm">@forelse ($leave as $l)<li class="flex items-center justify-between gap-2"><span>{{ \Illuminate\Support\Carbon::parse($l->date)->format('D, d M Y') }} {{ $l->reason }}</span>
+                    @can('bookings.manage')<form method="POST" action="{{ route('admin.ops.leave.delete', $l->id) }}" data-confirm="Remove this leave day? Customers can book that day again.">@csrf @method('DELETE')<button class="btn-ghost px-2 text-danger-700">Remove</button></form>@endcan</li>@empty<li class="text-ink-600">None.</li>@endforelse</ul>
                 @can('bookings.manage')<form method="POST" action="{{ route('admin.ops.leave') }}" class="mt-3 grid grid-cols-2 gap-2">@csrf<x-field name="date" label="Date" type="date" /><x-field name="reason" label="Reason" /><button class="btn-outline col-span-2">Add leave day</button></form>@endcan
             </div>
         </section>

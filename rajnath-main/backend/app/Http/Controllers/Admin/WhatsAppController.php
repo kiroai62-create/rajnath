@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Domain\WhatsApp\LeadIntake;
 use App\Domain\WhatsApp\WebSidecar;
 use App\Domain\WhatsApp\WhatsAppConfig;
 use App\Domain\WhatsApp\WhatsAppGateway;
@@ -11,6 +12,7 @@ use App\Support\Settings\SettingsRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
@@ -40,7 +42,7 @@ class WhatsAppController extends Controller
 
         return view('admin.whatsapp.edit', [
             'mode' => $this->cfg->mode(), 'modes' => WhatsAppConfig::MODES,
-            'cloud' => ['phone_number_id' => $this->cfg->get('whatsapp.cloud.phone_number_id'), 'business_id' => $this->cfg->get('whatsapp.cloud.business_id'),
+            'cloud' => ['phone_number_id' => $this->cfg->get('whatsapp.cloud.phone_number_id'),
                 'token' => $this->settings->masked('whatsapp.cloud.token'), 'app_secret' => $this->settings->masked('whatsapp.cloud.app_secret'),
                 'template' => $this->cfg->get('whatsapp.cloud.template'), 'template_language' => $this->cfg->get('whatsapp.cloud.template_language', 'en'),
                 'verify_token' => $this->cfg->verifyToken(), 'webhook' => route('webhooks.whatsapp.cloud')],
@@ -48,28 +50,40 @@ class WhatsAppController extends Controller
             'flags' => ['bot' => $this->cfg->botEnabled(), 'followups' => $this->cfg->followUpsEnabled(), 'notify' => $this->cfg->notificationsEnabled()],
             'delay' => ['min' => (int) $this->cfg->get('whatsapp.delay_min', 5), 'max' => (int) $this->cfg->get('whatsapp.delay_max', 8)],
             'available' => $this->cfg->available(),
-            'justdialUrl' => route('webhooks.justdial', app(\App\Domain\WhatsApp\LeadIntake::class)->justdialToken()),
-            'leadsAuto' => app(\App\Domain\WhatsApp\LeadIntake::class)->autoWhatsApp(),
+            'justdialUrl' => route('webhooks.justdial', app(LeadIntake::class)->justdialToken()),
+            'leadsAuto' => app(LeadIntake::class)->autoWhatsApp(),
             'recent' => DB::table('provider_deliveries')->where('channel', 'whatsapp')->orderByDesc('id')->limit(15)->get(),
         ]);
     }
 
+    /**
+     * Saves the connection and automation settings. The Cloud API needs the phone number ID, the access
+     * token and the App secret (new or already saved): without the secret every incoming message fails
+     * the signature check.
+     */
     public function update(Request $request): RedirectResponse
     {
         $this->authorize('providers.manage');
         $d = $request->validate([
             'mode' => ['required', Rule::in(array_keys(WhatsAppConfig::MODES))],
-            'phone_number_id' => ['nullable', 'regex:/^\d{6,20}$/'], 'business_id' => ['nullable', 'regex:/^\d{6,20}$/'],
+            'phone_number_id' => ['nullable', 'regex:/^\d{6,20}$/'],
             'token' => ['nullable', 'string', 'max:600'], 'app_secret' => ['nullable', 'string', 'max:200'],
             'template' => ['nullable', 'regex:/^[a-z0-9_]{1,512}$/'], 'template_language' => ['nullable', 'regex:/^[a-z]{2}(_[A-Z]{2})?$/'],
             'bot' => ['nullable', 'boolean'], 'followups' => ['nullable', 'boolean'], 'notify' => ['nullable', 'boolean'],
             'delay_min' => ['nullable', 'integer', 'between:0,30'], 'delay_max' => ['nullable', 'integer', 'between:0,30', 'gte:delay_min'],
         ], ['phone_number_id.regex' => 'The phone number ID is the long number shown in Meta › WhatsApp › API setup.', 'template.regex' => 'Template names use lowercase letters, digits and _.']);
-        if ($d['mode'] === 'cloud' && ! ($d['phone_number_id'] ?? $this->cfg->get('whatsapp.cloud.phone_number_id'))) {
-            return back()->withErrors(['phone_number_id' => 'Enter the phone number ID to use the Cloud API.'])->withInput();
+        if ($d['mode'] === 'cloud') {
+            $missing = array_filter([
+                'phone_number_id' => ($d['phone_number_id'] ?? $this->cfg->get('whatsapp.cloud.phone_number_id')) ? null : 'Enter the phone number ID to use the Cloud API.',
+                'token' => (! empty($d['token']) || $this->cfg->get('whatsapp.cloud.token')) ? null : 'Enter the access token to use the Cloud API.',
+                'app_secret' => (! empty($d['app_secret']) || $this->cfg->get('whatsapp.cloud.app_secret')) ? null : 'Enter the App secret: without it every incoming message is rejected.',
+            ]);
+            if ($missing) {
+                return back()->withErrors($missing)->withInput($request->except(['token', 'app_secret']));
+            }
         }
         $this->settings->set('whatsapp.mode', $d['mode'], group: 'whatsapp');
-        foreach (['phone_number_id', 'business_id', 'template', 'template_language'] as $k) {
+        foreach (['phone_number_id', 'template', 'template_language'] as $k) {
             if (array_key_exists($k, $d)) {
                 $this->settings->set("whatsapp.cloud.$k", $d[$k] ?? '', group: 'whatsapp');
             }
@@ -87,13 +101,13 @@ class WhatsAppController extends Controller
                 $this->settings->set("whatsapp.$k", (int) $d[$k], group: 'whatsapp');
             }
         }
-        \Illuminate\Support\Facades\Cache::forget('wa.web.open');
+        Cache::forget('wa.web.open');
         $this->audit->record('providers.whatsapp_saved', null, ['mode' => $d['mode']]);
 
         return back()->with('status', 'WhatsApp settings saved.');
     }
 
-    public function saveLeads(Request $request, \App\Domain\WhatsApp\LeadIntake $leads): RedirectResponse
+    public function saveLeads(Request $request, LeadIntake $leads): RedirectResponse
     {
         $this->authorize('providers.manage');
         $d = $request->validate(['auto' => ['nullable', 'boolean'], 'renew' => ['nullable', 'boolean']]);
@@ -166,13 +180,16 @@ class WhatsAppController extends Controller
         ]);
     }
 
-    public function show(int $id): View
+    /** One conversation. The page reloads itself every 25 s, so the view is audited at most once per 10 minutes per staff member. */
+    public function show(Request $request, int $id): View
     {
         $this->authorize('whatsapp.inbox');
         $c = DB::table('whatsapp_contacts')->find($id);
         abort_unless($c, 404);
         DB::table('whatsapp_contacts')->where('id', $id)->update(['unread' => 0]);
-        $this->audit->record('whatsapp.conversation_viewed', null, ['contact' => $id]);
+        if (Cache::add('wa.viewed.'.$request->user()->id.'.'.$id, 1, 600)) {
+            $this->audit->record('whatsapp.conversation_viewed', null, ['contact' => $id]);
+        }
 
         return view('admin.whatsapp.show', [
             'quick' => self::QUICK_REPLIES,
@@ -192,7 +209,9 @@ class WhatsAppController extends Controller
         abort_unless($c, 404);
         $text = trim($request->validate(['text' => ['required', 'string', 'max:3000']])['text']);
         $ok = $gateway->sendToContact($c, $text, 'staff:'.$request->user()->id, false, 'staff_reply');
-        DB::table('whatsapp_contacts')->where('id', $id)->update(['needs_person' => false, 'updated_at' => now()]);
+        if ($ok) {
+            DB::table('whatsapp_contacts')->where('id', $id)->update(['needs_person' => false, 'updated_at' => now()]);
+        }
 
         return $ok ? back()->with('status', 'Sent.') : back()->withErrors(['text' => 'Not sent: WhatsApp is not connected (or, on the Cloud API, the 24-hour reply window has closed).']);
     }

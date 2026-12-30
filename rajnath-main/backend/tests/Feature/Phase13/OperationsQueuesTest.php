@@ -59,7 +59,8 @@ class OperationsQueuesTest extends TestCase
         $c = DB::table('privacy_requests')->find($r->id);
         $this->assertSame(['in_progress', $support->id], [$c->case_status, (int) $c->assigned_to]);
         $this->assertStringContainsString('refund the wallet', $c->notes);
-        $this->asStaff($support)->get(route('admin.privacy.export', $r->ref))->assertOk()->assertJsonPath('account.email', $u->email);
+        $this->asStaff($support)->post(route('admin.privacy.export', $r->ref))->assertOk()->assertJsonPath('account.email', $u->email);
+        $this->assertSame(0, DB::table('privacy_requests')->where('type', 'export')->count(), 'a staff export is not recorded as a customer request');
 
         // privacy.approve + step-up runs the deletion once nothing blocks it
         $owner = $this->makeStaff(['owner']);

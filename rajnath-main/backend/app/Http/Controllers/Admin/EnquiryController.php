@@ -64,13 +64,15 @@ class EnquiryController extends Controller
     public function export(Request $request, AuditLogger $audit): StreamedResponse
     {
         $this->authorize('bookings.manage');
-        $audit->record('enquiry.exported', null, ['status' => $request->query('status', 'all')]);
+        $source = (string) $request->query('source', '');
+        $audit->record('enquiry.exported', null, ['status' => $request->query('status', 'all'), 'source' => $source ?: 'all']);
 
-        return response()->streamDownload(function () use ($request) {
+        return response()->streamDownload(function () use ($request, $source) {
             $out = fopen('php://output', 'w');
             fputcsv($out, ['Reference', 'Received (IST)', 'Status', 'Service', 'Name', 'Phone', 'Email', 'Mode', 'Language', 'Preferred date', 'Message']);
             Enquiry::with('offering.translations')
                 ->when($request->query('status', 'all') !== 'all', fn ($q) => $q->where('status', $request->query('status')))
+                ->when(isset(LeadIntake::SOURCES[$source]), fn ($q) => $q->where('source', $source))
                 ->orderBy('id')->chunk(500, function ($rows) use ($out) {
                     foreach ($rows as $e) {
                         fputcsv($out, array_map([self::class, 'csvSafe'], [$e->ref, $e->created_at->tz('Asia/Kolkata')->format('Y-m-d H:i'), $e->status, $e->offering?->t()?->title,

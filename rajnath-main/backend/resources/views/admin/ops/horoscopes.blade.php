@@ -10,7 +10,7 @@
                     <td class="whitespace-nowrap">{{ $T::PERIODS[$h->period][1] ?? ucfirst($h->period) }} · {{ \Illuminate\Support\Carbon::parse($h->starts_on)->format('d M Y') }}</td>
                     <td>{{ $T::subjects($h->kind, 'hi')[$h->sign] ?? $h->sign }} / {{ \Illuminate\Support\Str::before($T::subjects($h->kind)[$h->sign] ?? '', ' (') }}</td><td>{{ $h->locale }}</td>
                     <td><span @class(['badge-success' => $h->status === 'published', 'badge-gold' => $h->status === 'draft', 'badge-danger' => $h->status === 'rejected'])>{{ $h->status }}</span> <span class="text-xs text-ink-600">v{{ $h->version }}</span></td>
-                    <td>@if ($h->status === 'draft')@can('content.publish')<form method="POST" action="{{ route('admin.ops.horoscope.decide', $h->id) }}" class="flex gap-1">@csrf
+                    <td>@if ($h->status === 'draft')@can('content.publish')<form method="POST" action="{{ route('admin.ops.horoscope.decide', $h->id) }}" class="flex gap-1">@csrf<input type="hidden" name="version" value="{{ $h->version }}">
                         <button name="decision" value="publish" class="btn-primary px-3">Publish</button><button name="decision" value="reject" class="btn-outline px-3">Reject</button></form>@endcan @endif</td></tr>
                     <tr><td colspan="6" class="text-xs text-ink-600">{{ \Illuminate\Support\Str::limit($h->body, 160) }}</td></tr>
                 @empty<tr><td colspan="6" class="py-8 text-center text-ink-600">No entries yet.</td></tr>@endforelse</tbody>

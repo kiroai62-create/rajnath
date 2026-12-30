@@ -7,8 +7,8 @@ use App\Domain\Astro\Matching;
 use App\Domain\Notify\Notifier;
 use App\Domain\Notify\StaffAlerts;
 use App\Domain\Payments\PaymentPlan;
-use App\Jobs\DraftReportWithAi;
 use App\Domain\Reviews\Reviews;
+use App\Jobs\DraftReportWithAi;
 use App\Models\BirthProfile;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
@@ -24,6 +24,10 @@ use Illuminate\Validation\ValidationException;
  * (Swiss Ephemeris) and the AI writes a first draft of every section at once (ReportDrafter).
  * Acharya Ji's team reviews, edits and approves the draft; only then does the customer see it.
  * Reports booked with an advance show a preview until the balance is paid, then the full PDF.
+ *
+ * States: awaiting_details → in_preparation → completed; any state except completed → cancelled
+ * (staff, or when the order is fully refunded). Approval is a conditional UPDATE on in_preparation,
+ * so the customer is notified once even after a double click or two staff approving together.
  */
 class ReportJobs
 {
@@ -183,7 +187,8 @@ class ReportJobs
         DB::table('report_jobs')->where('id', $job->id)->update([
             'subjects' => json_encode(array_map(fn ($p) => $p->toApi(), $profiles), JSON_UNESCAPED_UNICODE),
             'chart' => json_encode(['charts' => $charts] + $extra, JSON_UNESCAPED_UNICODE),
-            'language' => $language, 'question' => $question, 'status' => 'in_preparation', 'period_days' => $periodDays, 'updated_at' => now(),
+            'language' => $language, 'question' => $question, 'status' => 'in_preparation', 'period_days' => $periodDays,
+            'period_from' => now('Asia/Kolkata')->toDateString(), 'updated_at' => now(),
             'delivery' => $delivery ? Crypt::encryptString(json_encode($delivery, JSON_UNESCAPED_UNICODE)) : null,
         ]);
         $this->audit->record('report.details_submitted', null, ['job' => $job->ref], $u);
@@ -209,13 +214,20 @@ class ReportJobs
         if ($complete && count(array_filter(array_diff_key($clean, [self::NOTE => 1]), fn ($t) => mb_strlen($t) >= 40)) < min(2, count($defs) - 1)) {
             throw ValidationException::withMessages(['sections' => 'Write at least two sections (40+ characters each) before publishing.']);
         }
-        DB::table('report_jobs')->where('id', $job->id)->update(['sections' => json_encode($clean, JSON_UNESCAPED_UNICODE), 'assigned_to' => $job->assigned_to ?? $staff->id,
-            'status' => $complete ? 'completed' : 'in_preparation', 'completed_at' => $complete ? now() : null, 'updated_at' => now()]);
+        $order = DB::table('orders')->find($job->order_id);
+        if ($complete && $order && $order->status === 'refunded') {
+            throw ValidationException::withMessages(['sections' => 'This order was refunded; cancel the report instead.']);
+        }
+        $n = DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update(['sections' => json_encode($clean, JSON_UNESCAPED_UNICODE), 'assigned_to' => $job->assigned_to ?? $staff->id,
+            'status' => $complete ? 'completed' : 'in_preparation', 'completed_at' => $complete ? now() : null, 'updated_at' => now()]
+            + ($complete ? ['approved_by' => $staff->id, 'approved_at' => now()] : []));
+        // MySQL counts only changed rows: an identical draft saved twice in one second is not a conflict.
+        if (! $n && ($complete || DB::table('report_jobs')->where('id', $job->id)->value('status') !== 'in_preparation')) {
+            throw ValidationException::withMessages(['sections' => 'This report was already approved or changed meanwhile. Reload the page.']);
+        }
         $this->audit->record($complete ? 'report.completed' : 'report.draft_saved', null, ['job' => $job->ref], $staff);
         if ($complete) {
-            DB::table('report_jobs')->where('id', $job->id)->update(['approved_by' => $staff->id, 'approved_at' => now()]);
             app(Reviews::class)->invite((int) $job->order_id);
-            $order = DB::table('orders')->find($job->order_id);
             $due = $order ? PaymentPlan::balanceDue($order) : 0;
             $title = (string) (DB::table('offerings as o')->join('offering_translations as t', 't.offering_id', '=', 'o.id')->where('o.slug', $job->offering_slug)->where('t.locale', 'en')->value('t.title') ?: 'Your report');
             $for = collect(json_decode((string) $job->subjects, true) ?: [])->pluck('name')->filter()->implode(' & ');
@@ -227,5 +239,28 @@ class ReportJobs
                     : ' Read it now and download the PDF from your account.'),
                 $job->ref, route('account.reports.show', $job->ref));
         }
+    }
+
+    /** Staff cancel a report that will not be prepared (details never sent, order refunded…). Allowed in every state except completed. */
+    public function cancel(object $job, string $reason, User $staff): void
+    {
+        if (! DB::table('report_jobs')->where('id', $job->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()])) {
+            throw ValidationException::withMessages(['reason' => 'This report is already completed or cancelled.']);
+        }
+        $this->audit->record('report.cancelled', null, ['job' => $job->ref, 'reason' => $reason], $staff);
+        app(Notifier::class)->send($job->user_id, 'report', 'Report cancelled', 'Your report request was cancelled: '.$reason.' Any refund due is processed to your original payment method or wallet.',
+            $job->ref, route('account.reports.show', $job->ref));
+    }
+
+    /** Called when an order is fully refunded: an open report for it is cancelled (no customer message; the refund notice covers it). */
+    public function cancelForOrder(int $orderId, ?User $by = null): bool
+    {
+        $job = DB::table('report_jobs')->where('order_id', $orderId)->first();
+        if (! $job || ! DB::table('report_jobs')->where('id', $job->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()])) {
+            return false;
+        }
+        $this->audit->record('report.cancelled', null, ['job' => $job->ref, 'reason' => 'order refunded'], $by, $by ? null : 'system');
+
+        return true;
     }
 }

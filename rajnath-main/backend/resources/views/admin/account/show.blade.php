@@ -13,7 +13,7 @@
             @csrf @method('PUT')
             <h2 class="text-lg">Change password</h2>
             @if ($user->password_must_change)
-                <p role="alert" class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">You are using the password created during installation. Choose your own now.</p>
+                <p role="alert" class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">You are using a password created for you. Choose your own now; the rest of the admin opens after that.</p>
             @endif
             <x-field name="current_password" id="pw-current" label="Current password" type="password" autocomplete="current-password" required />
             <x-field name="password" label="New password" type="password" autocomplete="new-password" required hint="At least 12 characters with upper and lower case letters, a number and a symbol." />
@@ -33,7 +33,7 @@
                     <div class="sm:col-span-2"><button class="btn-danger">Turn off two-factor sign-in</button></div>
                 </form>
             @else
-                <p class="text-sm text-ink-600">Strongly recommended for the admin. Scan the QR code with Google Authenticator, Microsoft Authenticator or 1Password, then enter the code it shows.</p>
+                <p class="text-sm text-ink-600">Needed for sensitive changes (team, settings, payments, payouts, legal pages): they ask for your password and a code from the app. Scan the QR code with Google Authenticator, Microsoft Authenticator or 1Password, then enter the code it shows.</p>
                 <div class="grid gap-6 sm:grid-cols-[13rem_1fr]">
                     <div>
                         <div class="w-48 max-w-full overflow-hidden rounded-xl bg-white p-2 ring-1 ring-ink-200 [&_svg]:block [&_svg]:h-auto [&_svg]:w-full" role="img" aria-label="QR code for authenticator setup">{!! $qr !!}</div>

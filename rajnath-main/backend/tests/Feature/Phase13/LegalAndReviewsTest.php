@@ -183,7 +183,9 @@ class LegalAndReviewsTest extends TestCase
         $r = DB::table('reviews')->first();
         $this->assertSame('staff', $r->source);
         $this->assertFalse((bool) $r->verified);
-        $this->asStaff($pub)->post(route('admin.reviews.moderate', $r->ref), ['action' => 'approve']);
+        // the person who typed it in cannot publish it alone
+        $this->asStaff($pub)->post(route('admin.reviews.moderate', $r->ref), ['action' => 'approve'])->assertSessionHasErrors('action');
+        $this->asStaff($this->makeStaff(['content_reviewer']))->post(route('admin.reviews.moderate', $r->ref), ['action' => 'approve'])->assertSessionHasNoErrors();
         $this->get('/reviews')->assertSee('Ravi K.')->assertDontSee('Verified purchase');
         $this->asStaff($pub)->get(route('admin.dashboard'))->assertOk()->assertSee('Reviews to check');
     }

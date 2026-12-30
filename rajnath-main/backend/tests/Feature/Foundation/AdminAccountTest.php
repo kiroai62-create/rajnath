@@ -32,7 +32,8 @@ class AdminAccountTest extends TestCase
         $this->assertSame(1, User::role('owner')->count());
 
         $this->post('/staff/login', ['email' => 'owner@example.com', 'password' => $password])->assertRedirect(route('admin.account.show'));
-        $this->get('/admin')->assertOk()->assertSee('Please choose your own password.');
+        $this->get('/admin')->assertRedirect(route('admin.account.show'));
+        $this->get(route('admin.account.show'))->assertOk()->assertSee('Choose your own now');
         $this->put(route('admin.account.password'), ['current_password' => $password, 'password' => 'My-Own-Secret-42!', 'password_confirmation' => 'My-Own-Secret-42!'])->assertSessionHasNoErrors();
         $this->assertFalse($admin->fresh()->password_must_change);
         $this->get(route('admin.manual'))->assertOk()->assertSee('Puja requests')->assertSee('Languages and translation');

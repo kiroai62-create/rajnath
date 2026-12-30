@@ -23,23 +23,26 @@
                             <td class="min-w-60">
                                 <details>
                                     <summary class="cursor-pointer text-sm">Manage</summary>
+                                    @unless ($member->is(auth()->user()))
                                     <form method="POST" action="{{ route('admin.team.roles', $member) }}" class="mt-3 space-y-2">
                                         @csrf @method('PUT')
+                                        <p class="text-xs text-ink-600">Roles not listed here (practitioner, or roles with permissions you do not hold) stay as they are.</p>
                                         @foreach ($roles as $role)
                                             <label class="flex min-h-9 items-center gap-2 text-sm"><input type="checkbox" name="roles[]" value="{{ $role }}" @checked($member->hasRole($role)) class="size-4 accent-ink-900"> {{ str_replace('_', ' ', $role) }}</label>
                                         @endforeach
                                         <button class="btn-outline">Save roles</button>
                                     </form>
+                                    @endunless
                                     @if (! $member->hasRole('owner') || auth()->user()->hasRole('owner'))
                                     <form method="POST" action="{{ route('admin.team.password', $member) }}" class="mt-4 space-y-2 border-t border-ink-200/60 pt-3">
                                         @csrf @method('PUT')
                                         <x-field name="password" :id="'pw-'.$member->ref" label="New password" type="password" autocomplete="new-password" />
-                                        @if ($member->hasMfa())<label class="flex min-h-9 items-center gap-2 text-sm"><input type="checkbox" name="disable_mfa" value="1" class="size-4 accent-ink-900"> Turn off their two-factor sign-in (lost phone)</label>@endif
+                                        @if ($member->hasMfa() && ($member->is(auth()->user()) || auth()->user()->can('roles.manage')))<label class="flex min-h-9 items-center gap-2 text-sm"><input type="checkbox" name="disable_mfa" value="1" class="size-4 accent-ink-900"> Turn off their two-factor sign-in (lost phone)</label>@endif
                                         <button class="btn-outline">Reset password</button>
                                     </form>
                                     @endif
                                     @unless ($member->is(auth()->user()))
-                                    <form method="POST" action="{{ route('admin.team.status', $member) }}" class="mt-3">
+                                    <form method="POST" action="{{ route('admin.team.status', $member) }}" class="mt-3" @if ($member->isActive()) data-confirm="Suspend {{ $member->name }} and sign them out everywhere?" @endif>
                                         @csrf @method('PUT')
                                         <input type="hidden" name="status" value="{{ $member->isActive() ? 'suspended' : 'active' }}">
                                         <button class="{{ $member->isActive() ? 'btn-danger' : 'btn-outline' }}">{{ $member->isActive() ? 'Suspend & sign out' : 'Reactivate' }}</button>

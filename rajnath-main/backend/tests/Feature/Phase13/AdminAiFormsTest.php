@@ -61,7 +61,7 @@ class AdminAiFormsTest extends TestCase
 
         $this->asStaff($owner)->post(route('admin.broadcast.send'), ['title' => 'Diwali', 'body' => 'Book now', 'kind' => 'general', 'link' => 'javascript:x', 'confirm' => '1'])->assertSessionHasErrors('link');
         $this->asStaff($owner)->post(route('admin.broadcast.send'), ['title' => 'Diwali', 'body' => 'Book now', 'kind' => 'general', 'link' => 'app:puja'])->assertSessionHasErrors('confirm');
-        $this->asStaff($owner)->post(route('admin.broadcast.send'), ['title' => 'Diwali', 'body' => 'Book now', 'kind' => 'general', 'link' => 'app:puja', 'confirm' => '1'])
+        $this->asStaff($owner)->post(route('admin.broadcast.send'), ['title' => 'Diwali', 'body' => 'Book now', 'kind' => 'general', 'link' => 'app:puja', 'confirm' => '1', 'channels' => ['push', 'email'], 'nonce' => str_repeat('a', 32)])
             ->assertSessionHasNoErrors()->assertRedirect(route('admin.broadcast.index'));
         $this->assertEqualsCanonicalizing([$a->id, $b->id], DB::table('user_notifications')->pluck('user_id')->all());
         $this->assertSame('app:puja', DB::table('user_notifications')->value('link'));

@@ -200,8 +200,8 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::view('manual', 'admin.manual')->name('manual');
     Route::controller(Admin\AccountController::class)->prefix('account')->name('account.')->group(function () {
         Route::get('/', 'show')->name('show');
-        Route::put('profile', 'updateProfile')->middleware('throttle:staff-login')->name('profile');
-        Route::put('password', 'updatePassword')->middleware('throttle:staff-login')->name('password');
+        Route::put('profile', 'updateProfile')->middleware('throttle:staff-account')->name('profile');
+        Route::put('password', 'updatePassword')->middleware('throttle:staff-account')->name('password');
         Route::post('mfa', 'enableMfa')->middleware('throttle:staff-mfa')->name('mfa.enable');
         Route::delete('mfa', 'disableMfa')->middleware('throttle:staff-mfa')->name('mfa.disable');
     });
@@ -230,11 +230,11 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::get('privacy', [Admin\PrivacyController::class, 'index'])->name('privacy.index');
     Route::get('privacy/{ref}', [Admin\PrivacyController::class, 'show'])->name('privacy.show');
     Route::post('privacy/{ref}', [Admin\PrivacyController::class, 'update'])->name('privacy.update');
-    Route::get('privacy/{ref}/export', [Admin\PrivacyController::class, 'export'])->name('privacy.export');
+    Route::post('privacy/{ref}/export', [Admin\PrivacyController::class, 'export'])->name('privacy.export');
     Route::get('practitioner-applications', [Admin\ApplicationController::class, 'index'])->name('applications.index');
     Route::get('coupons', [Admin\FinanceController::class, 'coupons'])->name('coupons.index');
     Route::get('finance/invoices/{ref}', [Admin\FinanceController::class, 'invoice'])->name('finance.invoice');
-    Route::post('store/orders/{ref}/courier', [Admin\StoreAdminController::class, 'bookCourier'])->name('store.courier');
+    Route::post('store/orders/{ref}/courier', [Admin\StoreAdminController::class, 'bookCourier'])->middleware('throttle:provider-test')->name('store.courier');
     Route::get('practitioners', [Admin\PractitionerController::class, 'index'])->name('practitioners.index');
     Route::get('practitioners/{ref}', [Admin\PractitionerController::class, 'show'])->name('practitioners.show');
     Route::post('practitioners/{ref}/review', [Admin\PractitionerController::class, 'review'])->name('practitioners.review');
@@ -243,7 +243,6 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::controller(Admin\PracticeController::class)->prefix('practice')->name('practice.')->group(function () {
         Route::get('/', 'show')->name('show');
         Route::put('profile', 'saveProfile')->name('profile');
-        Route::put('payout', 'savePayout')->name('payout');
         Route::post('hours', 'saveHours')->name('hours');
         Route::delete('hours/{id}', 'deleteHours')->whereNumber('id')->name('hours.delete');
         Route::post('leave', 'addLeave')->name('leave');
@@ -286,8 +285,6 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::get('store/products', [Admin\StoreAdminController::class, 'products'])->name('store.products');
     Route::get('store/products/new', [Admin\StoreAdminController::class, 'edit'])->name('store.new');
     Route::get('store/products/{ref}', [Admin\StoreAdminController::class, 'edit'])->name('store.edit');
-    Route::post('store/products', [Admin\StoreAdminController::class, 'save'])->name('store.create');
-    Route::post('store/products/{ref}', [Admin\StoreAdminController::class, 'save'])->name('store.update');
     Route::post('store/products/{ref}/ai', [Admin\StoreAdminController::class, 'enhance'])->middleware('throttle:provider-test')->name('store.ai');
     Route::get('store/orders', [Admin\StoreAdminController::class, 'orders'])->name('store.orders');
     Route::get('store/orders/{ref}', [Admin\StoreAdminController::class, 'order'])->name('store.order');
@@ -297,23 +294,27 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::post('palmistry/{ref}/claim', [Admin\PalmAdminController::class, 'claim'])->name('palm.claim');
     Route::post('palmistry/{ref}/report', [Admin\PalmAdminController::class, 'report'])->name('palm.report');
     Route::post('palmistry/{ref}/need-photos', [Admin\PalmAdminController::class, 'needPhotos'])->name('palm.need');
+    Route::post('palmistry/{ref}/cancel', [Admin\PalmAdminController::class, 'cancel'])->name('palm.cancel');
     Route::post('palmistry/{ref}/ai-draft', [Admin\PalmAdminController::class, 'aiDraft'])->middleware('throttle:admin-ai')->name('palm.ai');
     Route::controller(Admin\OperationsController::class)->group(function () {
         Route::get('bookings', 'bookings')->name('ops.bookings');
         Route::post('bookings/rules', 'saveRule')->name('ops.rule');
         Route::delete('bookings/rules/{id}', 'deleteRule')->whereNumber('id')->name('ops.rule.delete');
         Route::post('bookings/leave', 'addLeave')->name('ops.leave');
+        Route::delete('bookings/leave/{id}', 'deleteLeave')->whereNumber('id')->name('ops.leave.delete');
         Route::put('bookings/{ref}', 'updateBooking')->name('ops.booking');
         Route::post('bookings/{ref}/move', 'moveBooking')->name('ops.booking.move');
         Route::get('bookings/{ref}/calls', 'callLog')->name('ops.booking.calls');
         Route::get('suppliers', 'suppliers')->name('ops.suppliers');
         Route::post('suppliers', 'saveSupplier')->name('ops.supplier');
+        Route::get('suppliers/{ref}/authorization', 'supplierAuthorization')->name('ops.supplier.authorization');
         Route::get('pujas', 'pujas')->name('ops.pujas');
         Route::get('pujas/{ref}', 'puja')->name('ops.puja');
         Route::post('pujas/{ref}', 'pujaAction')->name('ops.puja.action');
         Route::get('reports', 'reports')->name('ops.reports');
         Route::get('reports/{ref}', 'report')->name('ops.report');
         Route::post('reports/{ref}', 'saveReport')->name('ops.report.save');
+        Route::post('reports/{ref}/cancel', 'cancelReport')->name('ops.report.cancel');
         Route::post('reports/{ref}/ai-draft', 'redraftReport')->middleware('throttle:admin-ai')->name('ops.report.ai');
         Route::post('reports/{ref}/ai-section', 'redraftReportSection')->middleware('throttle:admin-ai')->name('ops.report.ai.section');
         Route::get('support', 'tickets')->name('ops.tickets');
@@ -354,7 +355,6 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::get('app', [Admin\AppController::class, 'edit'])->name('app.edit');
     Route::get('broadcast', [Admin\BroadcastController::class, 'index'])->name('broadcast.index');
     Route::post('broadcast/ai', [Admin\BroadcastController::class, 'ai'])->middleware('throttle:provider-test')->name('broadcast.ai');
-    Route::put('app', [Admin\AppController::class, 'update'])->name('app.update');
     Route::get('blog', [Admin\BlogController::class, 'index'])->name('blog.index');
     Route::get('blog/new', [Admin\BlogController::class, 'edit'])->name('blog.create');
     Route::post('blog/new', [Admin\BlogController::class, 'save'])->name('blog.store');
@@ -388,6 +388,11 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
 
     // Sensitive changes: fresh password + TOTP confirmation required.
     Route::middleware('step.up')->group(function () {
+        // Prices, app switches (maintenance, forced update) and payout bank details change money or lock users out.
+        Route::post('store/products', [Admin\StoreAdminController::class, 'save'])->name('store.create');
+        Route::post('store/products/{ref}', [Admin\StoreAdminController::class, 'save'])->name('store.update');
+        Route::put('app', [Admin\AppController::class, 'update'])->name('app.update');
+        Route::put('practice/payout', [Admin\PracticeController::class, 'savePayout'])->name('practice.payout');
         Route::post('broadcast', [Admin\BroadcastController::class, 'send'])->middleware('throttle:provider-test')->name('broadcast.send');
         Route::put('push', [Admin\IntegrationsController::class, 'savePush'])->name('push.save');
         Route::put('calling', [Admin\CallingController::class, 'update'])->name('calling.update');

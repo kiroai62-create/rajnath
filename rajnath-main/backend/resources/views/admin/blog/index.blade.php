@@ -34,7 +34,7 @@
                 <select id="bulk" name="action" class="input w-auto">
                     <option value="publish">Publish</option><option value="unpublish">Move back to draft</option><option value="feature">Feature on blog home</option><option value="unfeature">Stop featuring</option><option value="delete">Delete</option>
                 </select>
-                <button class="btn-primary" onclick="return this.form.action.value !== 'delete' || confirm('Delete the ticked articles?')">Apply</button>
+                <button class="btn-primary" data-confirm="Delete the ticked articles? This cannot be undone." data-confirm-if="action=delete">Apply</button>
             </div>
             @error('refs')<p class="field-error">Tick at least one article.</p>@enderror
         @endcan

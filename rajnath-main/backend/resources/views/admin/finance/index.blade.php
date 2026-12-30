@@ -24,14 +24,16 @@
         @empty<tr><td colspan="6" class="py-8 text-center text-ink-600">No orders.</td></tr>@endforelse</tbody>
     </table></div>
     <div class="mt-4">{{ $orders->links() }}</div>
-    <h2 class="mt-8 text-base">Recent refunds</h2>
-    <div class="table-wrap mt-3" role="region" aria-label="Refunds" tabindex="0"><table class="table">
-        <thead><tr><th scope="col">Order</th><th scope="col">Amount</th><th scope="col">To</th><th scope="col">Reason</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Decision</span></th></tr></thead>
-        <tbody>@forelse ($refunds as $r)<tr>
-            <td class="font-mono text-xs">{{ substr($r->order_ref, -10) }}</td><td class="tabular-nums">{{ \App\Support\Money::format((int) $r->amount_minor) }}</td><td>{{ $r->destination }}</td><td>{{ $r->reason }}</td>
+    @foreach ([['aw', 'Refunds awaiting approval', $awaiting, 'No refunds are waiting for a decision.'], ['rf', 'Recent refunds', $refunds, 'No refunds.']] as [$key, $heading, $rows, $empty])
+    <h2 id="{{ $key }}-h" class="mt-8 text-base">{{ $heading }}@if ($key === 'aw' && $rows->isNotEmpty()) ({{ $rows->count() }})@endif</h2>
+    <div class="table-wrap mt-3" role="region" aria-labelledby="{{ $key }}-h" tabindex="0"><table class="table">
+        <thead><tr><th scope="col">Requested (IST)</th><th scope="col">Order</th><th scope="col">Amount</th><th scope="col">To</th><th scope="col">Reason</th><th scope="col">Asked by</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Decision</span></th></tr></thead>
+        <tbody>@forelse ($rows as $r)<tr>
+            <td class="whitespace-nowrap">{{ \Illuminate\Support\Carbon::parse($r->created_at)->tz('Asia/Kolkata')->format('d M, g:i A') }}</td>
+            <td><a href="{{ route('admin.finance.order', $r->order_ref) }}" class="font-mono text-xs">{{ substr($r->order_ref, -10) }}</a></td><td class="tabular-nums">{{ \App\Support\Money::format((int) $r->amount_minor) }}</td><td>{{ $r->destination }}</td><td>{{ $r->reason }}</td><td>{{ $r->requested_by_name ?? '—' }}</td>
             <td><span class="badge-ink">{{ $r->status }}</span>@if ($r->error)<br><span class="text-xs text-danger-700">{{ $r->error }}</span>@endif</td>
-            <td>@if ($r->status === 'requested')@can('refunds.approve')<form method="POST" action="{{ route('admin.finance.refund.decide', $r->ref) }}" class="flex gap-2">@csrf
-                <button name="decision" value="approve" class="btn-primary px-3">Approve</button><button name="decision" value="reject" class="btn-outline px-3">Reject</button></form>@endcan @endif</td></tr>
-        @empty<tr><td colspan="6" class="py-6 text-center text-ink-600">No refunds.</td></tr>@endforelse</tbody>
+            <td>@include('admin.finance._refund-decision')</td></tr>
+        @empty<tr><td colspan="8" class="py-6 text-center text-ink-600">{{ $empty }}</td></tr>@endforelse</tbody>
     </table></div>
+    @endforeach
 </x-layouts.admin>

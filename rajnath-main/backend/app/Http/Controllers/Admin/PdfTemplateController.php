@@ -78,7 +78,10 @@ class PdfTemplateController extends Controller
         return redirect()->route('admin.pdf-templates.edit', $slug)->with('status', 'PDF template saved.');
     }
 
-    /** The template with sample details: as HTML (preview) or as a real PDF (format=pdf). */
+    /**
+     * The template with sample details: as HTML (preview) or as a real PDF (format=pdf).
+     * The default template is previewed on a Kundli sample without Kundli's own overrides.
+     */
     public function preview(Request $request, string $slug, Documents $docs): Response
     {
         $this->authorize('content.publish');
@@ -91,7 +94,7 @@ class PdfTemplateController extends Controller
 
             return response('<p style="font-family:sans-serif;padding:2rem">The calculation service is unavailable, so a sample cannot be made right now.</p>', 503);
         }
-        $html = $this->pdf->html($tool, $result, 'SAMPLE00');
+        $html = $this->pdf->html($tool, $result, 'SAMPLE00', $slug === 'default' ? $this->pdf->template('default') : null);
         if ($request->query('format') === 'pdf') {
             return $docs->download($html, $tool.'-sample.pdf');
         }

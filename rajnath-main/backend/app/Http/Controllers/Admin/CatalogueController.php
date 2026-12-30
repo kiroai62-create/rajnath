@@ -115,6 +115,12 @@ class CatalogueController extends Controller
         $this->authorize('catalogue.manage');
         $o = Offering::where('ref', $ref)->firstOrFail();
         $data = $this->validated($request, $o);
+        if ($o->status === 'active' && ((int) $data['family_id'] !== (int) $o->family_id || $data['slug'] !== $o->slug)) {
+            $family = ServiceFamily::findOrFail($data['family_id']);
+            if ($problem = $this->publishProblem($o->id, $data['slug'], $family->code)) {
+                throw ValidationException::withMessages([(int) $data['family_id'] !== (int) $o->family_id ? 'family_id' : 'slug' => 'This service is live. '.$problem.' Or move it back to draft first.']);
+            }
+        }
         DB::transaction(function () use ($o, $data) {
             $o->fill(['family_id' => $data['family_id'], 'slug' => $data['slug'], 'featured' => $data['featured'], 'sort' => $data['sort'], 'image_path' => $data['image_path']]);
             $o->updated_by = auth()->id();
@@ -136,11 +142,8 @@ class CatalogueController extends Controller
             if ($o->variants->where('active', true)->isEmpty()) {
                 throw ValidationException::withMessages(['status' => 'Add at least one active variant before activating.']);
             }
-            if (in_array($o->family->code, ['puja', 'chadhava'], true) && ! PujaBookings::canPublish($o->id, $o->slug)) {
-                throw ValidationException::withMessages(['status' => 'Link at least one priest/temple with a verified, current authorisation (Admin › Priests & temples) before publishing this puja.']);
-            }
-            if (! Practitioners::canPublish($o->slug)) {
-                throw ValidationException::withMessages(['status' => 'Approve at least one astrologer of this tier, with an approved commission, before publishing (Admin › Practitioners).']);
+            if ($problem = $this->publishProblem($o->id, $o->slug, $o->family->code)) {
+                throw ValidationException::withMessages(['status' => $problem]);
             }
             if (! $o->t('en')?->title || ! $o->t('en')?->summary) {
                 throw ValidationException::withMessages(['status' => 'Add a title and summary before activating.']);
@@ -154,7 +157,24 @@ class CatalogueController extends Controller
         return back()->with('status', 'Status changed to '.Offering::STATUSES[$status].'.');
     }
 
-    /** Variants and prices. Price changes require prices.manage + step-up (route middleware). */
+    /** Why an offering with this family and web address may not be live, or null when it may. */
+    private function publishProblem(int $offeringId, string $slug, string $familyCode): ?string
+    {
+        if (in_array($familyCode, ['puja', 'chadhava'], true) && ! PujaBookings::canPublish($offeringId, $slug)) {
+            return 'Link at least one priest/temple with a verified, current authorisation (Admin › Priests & temples) before publishing this puja.';
+        }
+        if (! Practitioners::canPublish($slug)) {
+            return 'Approve at least one astrologer of this tier, with an approved commission, before publishing (Admin › Practitioners).';
+        }
+
+        return null;
+    }
+
+    /**
+     * Variants and prices. Price changes require prices.manage + step-up (route middleware).
+     * A price must be at least ₹1 (the gateway minimum) or empty for "Price on request", and a
+     * live service keeps at least one offered variant.
+     */
     public function saveVariant(Request $request, string $ref): RedirectResponse
     {
         $this->authorize('prices.manage');
@@ -174,7 +194,14 @@ class CatalogueController extends Controller
         } catch (\InvalidArgumentException $e) {
             throw ValidationException::withMessages(['price' => $e->getMessage()]);
         }
+        if ($price !== null && $price < 100) {
+            throw ValidationException::withMessages(['price' => 'Enter at least ₹1, or leave empty for "Price on request".']);
+        }
         $v = $data['variant'] ? $o->variants()->where('ref', $data['variant'])->firstOrFail() : new OfferingVariant;
+        if ($v->exists && $v->active && ! ($data['active'] ?? false) && $o->status === 'active'
+            && ! $o->variants()->where('active', true)->whereKeyNot($v->id)->exists()) {
+            throw ValidationException::withMessages(['active' => 'This is the only option offered on a live service. Add or switch on another option first, or move the service back to draft.']);
+        }
         $before = $v->exists ? ['price_minor' => $v->price_minor, 'active' => $v->active] : null;
         $v->fill(['name' => $data['name'], 'mode' => $data['mode'] ?? null, 'duration_min' => $data['duration_min'] ?? null,
             'participants' => $data['participants'], 'urgent' => (bool) ($data['urgent'] ?? false), 'price_minor' => $price,

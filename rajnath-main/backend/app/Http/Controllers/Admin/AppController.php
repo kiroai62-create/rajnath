@@ -56,7 +56,7 @@ class AppController extends Controller
         $d = $request->validate([
             'announce_on' => ['nullable', 'boolean'], 'announce_text' => ['nullable', 'string', 'max:200'],
             'announce_cta' => ['nullable', 'string', 'max:40'], 'announce_style' => ['nullable', Rule::in(['gold', 'cosmic', 'maroon'])],
-            'announce_link' => ['nullable', 'string', 'max:255', 'regex:#^(https://|/|app:)#'],
+            'announce_link' => ['nullable', 'string', 'max:255', 'regex:#^(https://|/(?![/\\\\])|app:)#'],
             'sections' => ['nullable', 'array'], 'sections.*' => [Rule::in($sections)],
             'order' => ['nullable', 'array'], 'order.*' => ['nullable', 'integer', 'min:1', 'max:99'],
             'features' => ['nullable', 'array'], 'features.*' => [Rule::in($features)],

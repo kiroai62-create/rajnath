@@ -5,6 +5,7 @@ namespace App\Domain\Palmistry;
 use App\Domain\Notify\Notifier;
 use App\Domain\Notify\StaffAlerts;
 use App\Domain\Reviews\Reviews;
+use App\Jobs\DraftPalmWithAi;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use App\Support\Settings\SettingsRepository;
@@ -20,8 +21,12 @@ use Illuminate\Validation\ValidationException;
  *
  * States: awaiting_photos → submitted → in_review → completed
  *                              ↑______ needs_new_photos ______|
+ *         any state except completed → cancelled (staff, or when the order is fully refunded)
  * Photos are stored on the PRIVATE disk (never a public URL), re-encoded without EXIF/GPS, and
  * deleted automatically N days after the report is completed (setting palm.photo_retention_days).
+ * Photos sent at checkout live under palm/pending/<ulid>/, later uploads under palm/<ref>/; deletePhotos() removes both.
+ * Every transition is a conditional UPDATE on the expected status, so a double click or two staff
+ * members acting together change the reading (and notify the customer) only once.
  */
 class PalmReadings
 {
@@ -69,7 +74,7 @@ class PalmReadings
         if ($ready) {
             app(StaffAlerts::class)->send('reports.fulfil', 'Palm photos to read', 'A paid palm reading with photos arrived ('.$ref.').', route('admin.palm.show', $ref));
             if (app(PalmDrafter::class)->available() && ($id = DB::table('palm_readings')->where('ref', $ref)->value('id'))) {
-                \App\Jobs\DraftPalmWithAi::dispatch((int) $id)->afterCommit();
+                DraftPalmWithAi::dispatch((int) $id)->afterCommit();
             }
         }
     }
@@ -99,7 +104,7 @@ class PalmReadings
         app(StaffAlerts::class)->send('reports.fulfil', 'Palm photos to read', $u->name.' uploaded palm photos for reading '.$r->ref.'.', route('admin.palm.show', $r->ref));
         DB::table('palm_readings')->where('id', $r->id)->update(['ai_drafted_at' => null, 'ai_error' => null]);
         if (app(PalmDrafter::class)->available()) {
-            \App\Jobs\DraftPalmWithAi::dispatch((int) $r->id)->afterCommit();
+            DraftPalmWithAi::dispatch((int) $r->id)->afterCommit();
         }
     }
 
@@ -111,10 +116,11 @@ class PalmReadings
 
     public function requestNewPhotos(object $r, string $note, User $staff): void
     {
-        if (! in_array($r->status, ['submitted', 'in_review'], true)) {
+        $this->refuseIfRefunded($r, 'note');
+        if (! in_array($r->status, ['submitted', 'in_review'], true)
+            || ! DB::table('palm_readings')->where('id', $r->id)->whereIn('status', ['submitted', 'in_review'])->update(['status' => 'needs_new_photos', 'staff_note' => $note, 'updated_at' => now()])) {
             throw ValidationException::withMessages(['note' => 'Not possible in the current state.']);
         }
-        DB::table('palm_readings')->where('id', $r->id)->update(['status' => 'needs_new_photos', 'staff_note' => $note, 'updated_at' => now()]);
         $this->audit->record('palm.new_photos_requested', null, ['reading' => $r->ref], $staff);
         $this->notify($r, 'We need clearer photos of your palms', 'Please upload new photos for your palmistry report. Note from our team: '.$note);
     }
@@ -124,6 +130,9 @@ class PalmReadings
         if (! in_array($r->status, ['submitted', 'in_review'], true)) {
             throw ValidationException::withMessages(['overview' => 'This reading is not open for writing.']);
         }
+        if ($complete) {
+            $this->refuseIfRefunded($r, 'overview');
+        }
         $clean = [];
         foreach (self::SECTIONS as $k => $_) {
             $clean[$k] = trim((string) ($sections[$k] ?? ''));
@@ -131,10 +140,14 @@ class PalmReadings
         if ($complete && (mb_strlen($clean['overview']) < 50 || mb_strlen($clean['guidance']) < 30)) {
             throw ValidationException::withMessages(['overview' => 'Write at least the overview and guidance sections before completing.']);
         }
-        DB::table('palm_readings')->where('id', $r->id)->update([
+        $n = DB::table('palm_readings')->where('id', $r->id)->whereIn('status', ['submitted', 'in_review'])->update([
             'report' => json_encode($clean, JSON_UNESCAPED_UNICODE), 'status' => $complete ? 'completed' : 'in_review',
             'assigned_to' => $r->assigned_to ?? $staff->id, 'completed_at' => $complete ? now() : null, 'updated_at' => now(),
         ]);
+        // MySQL counts only changed rows: an identical draft saved twice in one second is not a conflict.
+        if (! $n && ($complete || DB::table('palm_readings')->where('id', $r->id)->value('status') !== 'in_review')) {
+            throw ValidationException::withMessages(['overview' => 'This reading was already approved or changed meanwhile. Reload the page.']);
+        }
         $this->audit->record($complete ? 'palm.completed' : 'palm.draft_saved', null, ['reading' => $r->ref], $staff);
         if ($complete) {
             app(Reviews::class)->invite($r->order_id ? (int) $r->order_id : null);
@@ -148,7 +161,7 @@ class PalmReadings
         $days = (int) (app(SettingsRepository::class)->get('palm.photo_retention_days') ?? 180);
         $n = 0;
         foreach (DB::table('palm_readings')->where('status', 'completed')->whereNull('photos_purged_at')->where('completed_at', '<', now()->subDays($days))->get() as $r) {
-            Storage::disk(self::DISK)->deleteDirectory('palm/'.$r->ref);
+            self::deletePhotos($r);
             DB::table('palm_readings')->where('id', $r->id)->update(['left_photo' => null, 'right_photo' => null, 'photos_purged_at' => now(), 'updated_at' => now()]);
             $n++;
         }
@@ -157,6 +170,99 @@ class PalmReadings
         }
 
         return $n;
+    }
+
+    /**
+     * Staff cancel a reading that will not be prepared (customer never uploaded, order refunded…).
+     * Allowed in every state except completed; the photos are deleted and the customer is told.
+     */
+    public function cancel(object $r, string $reason, User $staff): void
+    {
+        if (! DB::table('palm_readings')->where('id', $r->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'staff_note' => $reason, 'updated_at' => now()])) {
+            throw ValidationException::withMessages(['reason' => 'This reading is already completed or cancelled.']);
+        }
+        $this->dropPhotos($r);
+        $this->audit->record('palm.cancelled', null, ['reading' => $r->ref, 'reason' => $reason], $staff);
+        $this->notify($r, 'Palm reading cancelled', 'Your palmistry reading was cancelled: '.$reason.' Any refund due is processed to your original payment method or wallet.');
+    }
+
+    /** Called when an order is fully refunded: an open reading for it is cancelled (no customer message; the refund notice covers it). */
+    public function cancelForOrder(int $orderId, ?User $by = null): bool
+    {
+        $r = DB::table('palm_readings')->where('order_id', $orderId)->first();
+        if (! $r || ! DB::table('palm_readings')->where('id', $r->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()])) {
+            return false;
+        }
+        $this->dropPhotos($r);
+        $this->audit->record('palm.cancelled', null, ['reading' => $r->ref, 'reason' => 'order refunded'], $by, $by ? null : 'system');
+
+        return true;
+    }
+
+    /** Deletes the photo files of a reading: the stored paths (palm/pending/… from checkout), its own folder and the emptied pending folder. */
+    public static function deletePhotos(object $r): void
+    {
+        $disk = Storage::disk(self::DISK);
+        $paths = array_values(array_filter([$r->left_photo ?? null, $r->right_photo ?? null]));
+        $disk->delete($paths);
+        $disk->deleteDirectory('palm/'.$r->ref);
+        foreach (array_unique(array_map('dirname', $paths)) as $dir) {
+            if (str_starts_with($dir, 'palm/pending/') && ! $disk->allFiles($dir)) {
+                $disk->deleteDirectory($dir);
+            }
+        }
+    }
+
+    /**
+     * One-off clean-up (arj:palm-purge-orphans): deletes files under palm/pending/ older than two days that no reading
+     * points to and that no unpaid or reading-less paid order still needs. Returns the number of files deleted.
+     */
+    public function purgeOrphanedPendingPhotos(): int
+    {
+        $disk = Storage::disk(self::DISK);
+        $keep = DB::table('palm_readings')->whereNotNull('left_photo')->pluck('left_photo')
+            ->merge(DB::table('palm_readings')->whereNotNull('right_photo')->pluck('right_photo'));
+        DB::table('orders as o')->leftJoin('palm_readings as p', 'p.order_id', '=', 'o.id')->whereNull('p.id')
+            ->whereIn('o.status', ['pending_payment', 'paid', 'partially_refunded'])->where('o.snapshot', 'like', '%"left_photo"%')
+            ->orderBy('o.id')->select('o.id', 'o.snapshot')->chunk(500, function ($orders) use (&$keep) {
+                foreach ($orders as $o) {
+                    $p = json_decode((string) $o->snapshot, true)['details']['palm'] ?? [];
+                    $keep = $keep->merge(array_filter([$p['left_photo'] ?? null, $p['right_photo'] ?? null]));
+                }
+            });
+        $keep = $keep->flip();
+        $before = now()->subDays(2)->getTimestamp();
+        $n = 0;
+        foreach ($disk->allFiles('palm/pending') as $f) {
+            if (! isset($keep[$f]) && $disk->lastModified($f) < $before) {
+                $disk->delete($f);
+                $n++;
+            }
+        }
+        foreach ($disk->directories('palm/pending') as $dir) {
+            if (! $disk->allFiles($dir)) {
+                $disk->deleteDirectory($dir);
+            }
+        }
+        if ($n) {
+            $this->audit->record('palm.orphans_purged', null, ['count' => $n], null, 'system');
+        }
+
+        return $n;
+    }
+
+    private function dropPhotos(object $r): void
+    {
+        self::deletePhotos($r);
+        DB::table('palm_readings')->where('id', $r->id)->update(['left_photo' => null, 'right_photo' => null, 'photos_purged_at' => now()]);
+    }
+
+    /** Refuses to deliver work for an order that was fully refunded; staff cancel the reading instead. */
+    private function refuseIfRefunded(object $r, string $field): void
+    {
+        if ($r->order_id && DB::table('orders')->where('id', $r->order_id)->value('status') === 'refunded') {
+            throw ValidationException::withMessages([$field => 'This order was refunded; cancel the reading instead.']);
+        }
     }
 
     private function notify(object $r, string $subject, string $body): void

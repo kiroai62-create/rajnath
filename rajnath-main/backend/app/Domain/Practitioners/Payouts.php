@@ -63,11 +63,20 @@ class Payouts
         return DB::table('practitioner_earnings')->where('status', 'pending')->where('available_at', '<=', now())->update(['status' => 'available', 'updated_at' => now()]);
     }
 
-    /** Called after any refund on an order: shrink the unpaid earning to the new net amount. */
+    /**
+     * Called after any refund on an order: shrink the unpaid earning to the new net amount.
+     * The order and its earnings are re-read under row locks so two refunds finishing together
+     * both count.
+     */
     public function onRefund(object $order): void
     {
-        $order = DB::table('orders')->find($order->id);
-        foreach (DB::table('practitioner_earnings')->where('order_id', $order->id)->get() as $e) {
+        DB::transaction(fn () => $this->shrinkEarnings($order->id));
+    }
+
+    private function shrinkEarnings(int $orderId): void
+    {
+        $order = DB::table('orders')->where('id', $orderId)->lockForUpdate()->first();
+        foreach (DB::table('practitioner_earnings')->where('order_id', $order->id)->lockForUpdate()->get() as $e) {
             $gross = max(0, (int) $order->subtotal_minor - (int) $order->refunded_minor);
             $new = intdiv($gross * $e->share_bps, 10000);
             $delta = (int) $e->amount_minor - $new;

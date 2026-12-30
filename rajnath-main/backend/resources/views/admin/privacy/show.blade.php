@@ -26,14 +26,16 @@
         </section>
         <aside class="space-y-4">
             @if ($u && $u->status !== 'anonymized')
-                <div class="card space-y-2 p-5 text-sm"><h2 class="text-base">Data export</h2><p>Download the customer's data (JSON) to send it to them securely.</p><a href="{{ route('admin.privacy.export', $c->ref) }}" class="btn-outline w-full">Download export</a></div>
+                <div class="card space-y-2 p-5 text-sm"><h2 class="text-base">Data export</h2><p>Download the customer's data (JSON) to send it to them securely.</p><form method="POST" action="{{ route('admin.privacy.export', $c->ref) }}">@csrf<button class="btn-outline w-full">Download export</button></form></div>
                 @can('privacy.approve')
+                    @if ($c->type === 'delete')
                     <form method="POST" action="{{ route('admin.privacy.delete', $c->ref) }}" class="card space-y-3 p-5 text-sm">@csrf
                         <h2 class="text-base">Run deletion</h2>
                         <p>Anonymises the account the same way as the customer's own deletion. Blockers are checked again.</p>
                         <x-field name="confirm" label="Type DELETE to confirm" autocomplete="off" />
                         <button class="btn-primary w-full" @disabled($blockers)>Delete this account</button>
                     </form>
+                    @endif
                     <form method="POST" action="{{ route('admin.privacy.hold', $c->ref) }}" class="card space-y-3 p-5 text-sm">@csrf
                         <h2 class="text-base">Legal hold</h2>
                         <x-field name="reason" label="Reason (empty = clear the hold)" :value="$u->privacy_hold_reason" hint="e.g. open dispute, tax enquiry. Blocks self-service deletion." />

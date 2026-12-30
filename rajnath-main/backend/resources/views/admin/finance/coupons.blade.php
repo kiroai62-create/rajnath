@@ -25,7 +25,7 @@
             <x-field name="description" label="Note (shown to staff)" :value="$edit?->description" />
             <div class="grid grid-cols-2 gap-3">
                 <x-select name="type" label="Type" :value="$edit?->type ?? 'percent'" :options="['percent' => '% off', 'flat' => '₹ off']" />
-                <x-field name="value" label="Value (% or ₹)" :value="$edit ? ($edit->type === 'percent' ? $edit->value : $edit->value / 100) : null" required inputmode="decimal" />
+                <x-field name="value" label="Value (% or ₹)" :value="$edit ? ($edit->type === 'percent' ? $edit->value : $edit->value / 100) : null" required inputmode="decimal" hint="% off: a whole number from 1 to 100." />
                 <x-field name="max_discount" label="Max discount (₹)" :value="$edit?->max_discount_minor ? $edit->max_discount_minor / 100 : null" inputmode="decimal" />
                 <x-field name="min_order" label="Min order (₹)" :value="$edit?->min_order_minor ? $edit->min_order_minor / 100 : null" inputmode="decimal" />
                 <x-field name="usage_limit" label="Total uses" type="number" :value="$edit?->usage_limit" hint="Empty = no limit" />

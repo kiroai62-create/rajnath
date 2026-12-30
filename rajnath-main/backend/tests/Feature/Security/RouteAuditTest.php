@@ -32,10 +32,12 @@ class RouteAuditTest extends TestCase
     {
         $mustStepUp = ['admin/team/', 'admin/settings', 'admin/providers', 'admin/payments', 'admin/catalogue/{ref}/variants', 'admin/finance/refunds',
             'admin/push', 'admin/calling', 'admin/commission', 'admin/payouts', 'admin/practitioners/invite', 'admin/coupons', 'admin/practitioner-applications/',
-            'admin/privacy/{ref}/delete', 'admin/privacy/{ref}/hold'];
+            'admin/privacy/{ref}/delete', 'admin/privacy/{ref}/hold', 'admin/practice/payout', 'admin/assistant/test', 'admin/assistant/custom', 'admin/assistant/cooldowns',
+            'admin/whatsapp/web', 'admin/whatsapp/leads', 'admin/whatsapp/test'];
+        $exact = ['admin/store/products', 'admin/store/products/{ref}', 'admin/app', 'admin/assistant', 'admin/whatsapp', 'admin/settings'];
         foreach (Route::getRoutes() as $r) {
             $uri = $r->uri();
-            if (array_intersect($r->methods(), ['POST', 'PUT', 'DELETE']) && collect($mustStepUp)->contains(fn ($p) => str_starts_with($uri, $p))) {
+            if (array_intersect($r->methods(), ['POST', 'PUT', 'DELETE']) && (collect($mustStepUp)->contains(fn ($p) => str_starts_with($uri, $p)) || in_array($uri, $exact, true))) {
                 $mw = implode(' ', array_filter($this->mw($r), 'is_string'));
                 $this->assertStringContainsString('RequireStepUp', $mw, $uri);
             }

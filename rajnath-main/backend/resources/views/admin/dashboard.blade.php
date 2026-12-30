@@ -108,6 +108,7 @@
                 </section>
             @endif
 
+            @if ($stats)
             <section class="card p-5" aria-labelledby="stats">
                 <h2 id="stats" class="text-base">At a glance</h2>
                 <dl class="mt-3 grid grid-cols-2 gap-4">
@@ -116,6 +117,7 @@
                     @endforeach
                 </dl>
             </section>
+            @endif
         </div>
     </div>
 </x-layouts.admin>

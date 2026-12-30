@@ -1,5 +1,5 @@
 <x-layouts.admin title="Gem store">
-    <div class="flex justify-end">@can('catalogue.manage')<a href="{{ route('admin.store.new') }}" class="btn-primary">Add product</a>@endcan</div>
+    <div class="flex justify-end">@can('catalogue.manage')@can('prices.manage')<a href="{{ route('admin.store.new') }}" class="btn-primary">Add product</a>@endcan @endcan</div>
     <div class="table-wrap mt-4" role="region" aria-label="Products" tabindex="0"><table class="table">
         <thead><tr><th scope="col">Product</th><th scope="col">Category</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col">Status</th></tr></thead>
         <tbody>@forelse ($products as $p)<tr>

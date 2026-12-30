@@ -4,12 +4,14 @@ namespace App\Http\Controllers\Staff;
 
 use App\Domain\Identity\Mfa;
 use App\Domain\Identity\StaffInvitations;
+use App\Domain\Notify\StaffAlerts;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
@@ -106,12 +108,26 @@ class StaffAuthController extends Controller
         $request->validate(['code' => ['required', 'string']]);
         if (! $this->mfa->verify($user, $request->input('code'))) {
             $this->audit->record('staff.mfa_failed', $user, [], $user);
+            $this->alertOnRepeatedFailures($user);
             throw ValidationException::withMessages(['code' => 'The authenticator code is not valid.']);
         }
+        Cache::forget('mfa:fails:u'.$user->id);
         $request->session()->forget('staff_pending');
         $this->completeLogin($request, $user);
 
         return redirect()->intended(route('admin.dashboard'));
+    }
+
+    /** Every 10th wrong code in a row (within a day) emails the owners and team managers; the code limiter blocks further tries. */
+    private function alertOnRepeatedFailures(User $user): void
+    {
+        $key = 'mfa:fails:u'.$user->id;
+        Cache::add($key, 0, now()->addDay());
+        if (Cache::increment($key) % 10 === 0) {
+            app(StaffAlerts::class)->send('team.manage', 'Repeated wrong sign-in codes for '.$user->email,
+                'Someone entered the correct password for '.$user->name.' ('.$user->email.') but a wrong authenticator code '.Cache::get($key).' times in a row. If this was not them, reset their password in Team.',
+                route('admin.team.index'), '[Security] ');
+        }
     }
 
     private function pendingUser(Request $request): ?User
@@ -124,35 +140,52 @@ class StaffAuthController extends Controller
         return User::find($p['id']);
     }
 
+    /** Signs the person in. Only a sign-in with an authenticator code counts as a fresh step-up. */
     private function completeLogin(Request $request, User $user): void
     {
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
         $request->session()->put('staff_mfa_at', now()->timestamp);
-        $request->session()->put('step_up_at', now()->timestamp);
+        $request->session()->put('step_up_at', $user->hasMfa() ? now()->timestamp : 0);
         $user->forceFill(['last_login_at' => now()])->save();
         $this->audit->record('staff.login', $user, [], $user);
     }
 
     // ---- Step-up re-authentication for sensitive actions ----
 
-    public function showStepUp(): View
+    public function showStepUp(Request $request): View|RedirectResponse
     {
+        if (! $request->user()->hasMfa()) {
+            return self::mfaRequired();
+        }
+
         return view('staff.auth.step-up');
     }
 
+    /** Step-up is password + authenticator code; people without two-factor sign-in are sent to turn it on first. */
     public function stepUp(Request $request): RedirectResponse
     {
         $user = $request->user();
-        $request->validate(['password' => ['required', 'string'], 'code' => [$user->hasMfa() ? 'required' : 'nullable', 'string']]);
-        if (! Hash::check($request->input('password'), $user->password) || ($user->hasMfa() && ! $this->mfa->verify($user, (string) $request->input('code')))) {
+        if (! $user->hasMfa()) {
+            return self::mfaRequired();
+        }
+        $request->validate(['password' => ['required', 'string'], 'code' => ['required', 'string']]);
+        if (! Hash::check($request->input('password'), $user->password) || ! $this->mfa->verify($user, (string) $request->input('code'))) {
             $this->audit->record('staff.step_up_failed', $user, [], $user);
-            throw ValidationException::withMessages([$user->hasMfa() ? 'code' : 'password' => $user->hasMfa() ? 'Password or authenticator code is not valid.' : 'The password is not correct.']);
+            throw ValidationException::withMessages(['code' => 'Password or authenticator code is not valid.']);
         }
         $request->session()->put('step_up_at', now()->timestamp);
         $this->audit->record('staff.step_up', $user, [], $user);
+        $typed = (array) $request->session()->pull('step_up_input', []);
 
-        return redirect()->intended(route('admin.dashboard'));
+        return redirect()->intended(route('admin.dashboard'))->withInput($typed)
+            ->with('status', $typed ? 'Identity confirmed. Your changes are filled in again: press Save once more.' : 'Identity confirmed.');
+    }
+
+    /** Where sensitive changes send people who have not turned on two-factor sign-in yet. */
+    public static function mfaRequired(): RedirectResponse
+    {
+        return redirect()->route('admin.account.show')->with('status', 'Turn on two-factor sign-in to make this change. Sensitive changes need your password and a code from your authenticator app.');
     }
 
     public function logout(Request $request): RedirectResponse

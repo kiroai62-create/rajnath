@@ -37,15 +37,22 @@ class StoreAdminController extends Controller
         return view('admin.store.edit', ['p' => $p]);
     }
 
+    /**
+     * Creates or updates a product (route is behind step-up). Stock is applied as the change the
+     * staff member made to the count they saw (stock_seen), under a row lock, so units reserved
+     * by customers while the form was open are kept.
+     */
     public function save(Request $request, AuditLogger $audit, ?string $ref = null): RedirectResponse
     {
         $this->authorize('catalogue.manage');
         $p = $ref ? DB::table('products')->where('ref', $ref)->first() : null;
+        abort_if($ref && ! $p, 404);
         $d = $request->validate([
             'name' => ['required', 'string', 'max:160'], 'slug' => ['nullable', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/', 'max:140'],
             'category' => ['required', Rule::in(array_keys(Store::CATEGORIES))], 'summary' => ['required', 'string', 'max:300'],
             'description' => ['nullable', 'string', 'max:5000'], 'weight' => ['nullable', 'string', 'max:60'], 'origin' => ['nullable', 'string', 'max:120'],
             'certification' => ['nullable', 'string', 'max:200'], 'price' => ['required', 'string', 'max:20'], 'stock' => ['required', 'integer', 'min:0', 'max:100000'],
+            'stock_seen' => ['nullable', 'integer', 'min:0', 'max:100000'],
             'max_per_order' => ['required', 'integer', 'min:1', 'max:10'], 'active' => ['nullable', 'boolean'], 'sort' => ['nullable', 'integer', 'min:0', 'max:9999'],
             'image' => ['nullable', 'file', 'max:8192'],
             'ship_weight_g' => ['nullable', 'integer', 'min:10', 'max:30000'], 'ship_length_cm' => ['nullable', 'integer', 'min:1', 'max:150'],
@@ -73,7 +80,7 @@ class StoreAdminController extends Controller
         }
         $row = ['name' => $d['name'], 'slug' => $slug, 'category' => $d['category'], 'summary' => $d['summary'], 'description' => $d['description'] ?? null,
             'weight' => $d['weight'] ?? null, 'origin' => $d['origin'] ?? null, 'certification' => $d['certification'] ?? null, 'price_minor' => $price,
-            'stock' => $d['stock'], 'max_per_order' => $d['max_per_order'], 'active' => (bool) ($d['active'] ?? false), 'sort' => (int) ($d['sort'] ?? 0), 'updated_at' => now(),
+            'max_per_order' => $d['max_per_order'], 'active' => (bool) ($d['active'] ?? false), 'sort' => (int) ($d['sort'] ?? 0), 'updated_at' => now(),
             'ship_weight_g' => (int) ($d['ship_weight_g'] ?? $p->ship_weight_g ?? 200), 'ship_length_cm' => (int) ($d['ship_length_cm'] ?? $p->ship_length_cm ?? 12),
             'ship_breadth_cm' => (int) ($d['ship_breadth_cm'] ?? $p->ship_breadth_cm ?? 10), 'ship_height_cm' => (int) ($d['ship_height_cm'] ?? $p->ship_height_cm ?? 6)];
         $details = ProductGuide::fromForm($d);
@@ -82,13 +89,20 @@ class StoreAdminController extends Controller
         if ($request->hasFile('image')) {
             $row['image_path'] = 'uploads/'.SafeImage::storeForWeb($request->file('image'), 'uploads', 'products', 'image')['path'];
         }
-        if ($p) {
-            DB::table('products')->where('id', $p->id)->update($row);
-        } else {
-            $row += ['ref' => (string) Str::ulid(), 'created_at' => now()];
-            DB::table('products')->insert($row);
-        }
-        $audit->record('store.product_saved', null, ['product' => $slug, 'price_minor' => $price, 'stock' => $d['stock'], 'active' => $row['active']]);
+        [$stockBefore, $stockAfter] = DB::transaction(function () use ($p, $row, $d) {
+            if (! $p) {
+                DB::table('products')->insert($row + ['stock' => (int) $d['stock'], 'ref' => (string) Str::ulid(), 'created_at' => now()]);
+
+                return [null, (int) $d['stock']];
+            }
+            $now = (int) DB::table('products')->where('id', $p->id)->lockForUpdate()->value('stock');
+            $seen = (int) ($d['stock_seen'] ?? $p->stock);
+            $after = (int) $d['stock'] === $seen ? $now : max(0, $now + (int) $d['stock'] - $seen);
+            DB::table('products')->where('id', $p->id)->update($row + ['stock' => $after]);
+
+            return [$now, $after];
+        });
+        $audit->record('store.product_saved', null, ['product' => $slug, 'price_minor' => $price, 'stock_before' => $stockBefore, 'stock' => $stockAfter, 'active' => $row['active']]);
 
         return redirect()->route('admin.store.products')->with('status', 'Product saved.');
     }
@@ -156,6 +170,9 @@ class StoreAdminController extends Controller
         abort_unless($o && in_array($o->status, ['paid', 'partially_refunded', 'refunded'], true), 404);
         $d = $request->validate(['status' => ['required', Rule::in(['awaiting_dispatch', 'dispatched', 'delivered', 'returned', 'cancelled'])], 'courier' => ['nullable', 'string', 'max:80'],
             'awb' => ['nullable', 'string', 'max:80', 'regex:/^[A-Za-z0-9\-]+$/'], 'tracking_url' => ['nullable', 'url:https', 'max:255']]);
+        if ($o->status === 'refunded' && in_array($d['status'], ['dispatched', 'delivered'], true)) {
+            throw ValidationException::withMessages(['status' => 'This order was fully refunded, so it cannot be dispatched or delivered. Mark it cancelled or returned.']);
+        }
         $store->updateShipment($o->id, $d, $request->user());
 
         return back()->with('status', 'Shipment updated.');

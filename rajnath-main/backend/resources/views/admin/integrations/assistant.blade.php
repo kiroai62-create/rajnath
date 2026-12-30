@@ -224,7 +224,7 @@
                     <ul class="mt-4 divide-y divide-ink-200/60 text-sm">
                         @foreach ($customs as $id => $c)
                             <li class="flex flex-wrap items-center justify-between gap-2 py-2"><span><strong>{{ $c['label'] }}</strong> · {{ $c['base'] }} · {{ $c['current_model'] }}</span>
-                                <form method="POST" action="{{ route('admin.assistant.custom.delete', $id) }}" onsubmit="return confirm('Remove this platform and its keys?')">@csrf @method('DELETE')<button class="btn-ghost px-2 text-xs text-danger-700">Remove</button></form></li>
+                                <form method="POST" action="{{ route('admin.assistant.custom.delete', $id) }}" data-confirm="Remove this platform and its keys?">@csrf @method('DELETE')<button class="btn-ghost px-2 text-xs text-danger-700">Remove</button></form></li>
                         @endforeach
                     </ul>
                 @endif

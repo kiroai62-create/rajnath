@@ -111,7 +111,7 @@
                 @if (($u->password_must_change || ! $u->hasMfa()) && ! request()->routeIs('admin.account*'))
                     <div role="alert" class="card mb-6 flex flex-wrap items-center justify-between gap-3 border-gold-200 bg-gold-50 px-4 py-3 text-sm text-ink-900">
                         <p><strong>{{ $u->password_must_change ? 'Please choose your own password.' : 'Two-factor sign-in is off for your account.' }}</strong>
-                            {{ $u->password_must_change ? 'You are still using the password created for you.' : 'Turn it on to protect the admin even if your password leaks.' }}</p>
+                            {{ $u->password_must_change ? 'You are still using the password created for you.' : 'Turn it on to protect the admin even if your password leaks. Sensitive changes need it.' }}</p>
                         <a href="{{ route('admin.account.show') }}" class="btn-primary min-h-9 px-4 text-xs">Open My account</a>
                     </div>
                 @endif

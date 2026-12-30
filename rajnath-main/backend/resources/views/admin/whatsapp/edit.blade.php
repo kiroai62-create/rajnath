@@ -28,7 +28,6 @@
                 </ol>
                 <div class="grid gap-4 sm:grid-cols-2">
                     <x-field name="phone_number_id" label="Phone number ID" :value="$cloud['phone_number_id']" inputmode="numeric" />
-                    <x-field name="business_id" label="WhatsApp business account ID (optional)" :value="$cloud['business_id']" inputmode="numeric" />
                     <x-field name="token" label="Access token" type="password" :hint="($cloud['token'] ? 'Saved: '.$cloud['token'].'. ' : '').'Leave blank to keep.'" autocomplete="off" />
                     <x-field name="app_secret" label="App secret" type="password" :hint="($cloud['app_secret'] ? 'Saved: '.$cloud['app_secret'].'. ' : '').'Used to check that messages really come from Meta.'" autocomplete="off" />
                     <x-field name="template" label="Template for updates (optional)" :value="$cloud['template']" placeholder="arj_update" />
@@ -102,7 +101,7 @@
                 <div class="mt-4 flex flex-wrap gap-2">
                     @error('web')<p class="field-error w-full">{{ $message }}</p>@enderror
                     <form method="POST" action="{{ route('admin.whatsapp.web.action') }}">@csrf<input type="hidden" name="action" value="restart"><button class="btn-outline">Restart WhatsApp service</button></form>
-                    <form method="POST" action="{{ route('admin.whatsapp.web.action') }}" onsubmit="return confirm('Unlink this WhatsApp number?')">@csrf<input type="hidden" name="action" value="logout"><button class="btn-outline">Unlink number</button></form>
+                    <form method="POST" action="{{ route('admin.whatsapp.web.action') }}" data-confirm="Unlink this WhatsApp number?">@csrf<input type="hidden" name="action" value="logout"><button class="btn-outline">Unlink number</button></form>
                 </div>
             @endif
         </section>

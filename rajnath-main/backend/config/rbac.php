@@ -65,7 +65,8 @@ return [
         'practitioner' => [], // practitioner abilities are scoped to their own records by policies
     ],
 
-    // Permissions that always require a fresh step-up (password + TOTP within the window).
+    // Permissions whose changes need a fresh step-up (password + authenticator code within the window). Enforced by
+    // putting their routes in the step.up group of routes/web.php; tests/Feature/Security/RouteAuditTest fails when one is missing.
     'step_up' => [
         'team.manage', 'roles.manage', 'settings.manage', 'providers.manage', 'prices.manage', 'legal.manage',
         'refunds.approve', 'payouts.approve', 'commission.approve', 'privacy.approve',

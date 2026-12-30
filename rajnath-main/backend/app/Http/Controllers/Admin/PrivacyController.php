@@ -79,24 +79,25 @@ class PrivacyController extends Controller
         return back()->with('status', ['assign' => 'Assigned to you.', 'note' => 'Note added.', 'close' => 'Case closed.', 'reopen' => 'Case reopened.'][$d['action']]);
     }
 
-    /** Data export for a customer who asked by phone or email (sent to them by staff). */
+    /** Data export for a customer who asked by phone or email (sent to them by staff). A POST, audited; it does not add a customer case. */
     public function export(string $ref): JsonResponse
     {
         $this->authorize('privacy.handle');
         $c = $this->case($ref);
         $u = $c->user_id ? User::find($c->user_id) : null;
         abort_unless($u && $u->status !== 'anonymized', 404);
-        $data = $this->privacy->export($u);
+        $data = $this->privacy->export($u, byStaff: true);
         $this->audit->record('privacy.exported_by_staff', null, ['request' => $c->ref]);
 
         return response()->json($data, 200, ['Content-Disposition' => 'attachment; filename="customer-data-'.substr($u->ref ?? (string) $u->id, -8).'.json"', 'Cache-Control' => 'no-store'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
     }
 
-    /** Runs the deletion for the customer (privacy.approve + step-up); blockers are checked again. */
+    /** Runs the deletion for the customer (privacy.approve + step-up), only on a deletion request; blockers are checked again. */
     public function runDeletion(Request $request, string $ref): RedirectResponse
     {
         $this->authorize('privacy.approve');
         $c = $this->case($ref);
+        abort_unless($c->type === 'delete', 404);
         $request->validate(['confirm' => ['required', 'in:DELETE']], ['confirm.in' => 'Type DELETE to confirm.']);
         $u = $c->user_id ? User::find($c->user_id) : null;
         if (! $u || $u->status === 'anonymized' || $u->isStaff()) {

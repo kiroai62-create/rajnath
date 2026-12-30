@@ -20,6 +20,7 @@ class SettingsController extends Controller
         'contact.phone' => ['label' => 'Phone (E.164)', 'rules' => ['nullable', 'regex:/^\+[1-9]\d{7,14}$/']],
         'contact.whatsapp' => ['label' => 'WhatsApp (E.164)', 'rules' => ['nullable', 'regex:/^\+[1-9]\d{7,14}$/']],
         'contact.email' => ['label' => 'Public email', 'rules' => ['nullable', 'email', 'max:190']],
+        'notify.staff_email' => ['label' => 'Team alert email (new orders, enquiries; empty: the public email)', 'rules' => ['nullable', 'email', 'max:190']],
         'contact.phone2' => ['label' => 'Second phone (E.164)', 'rules' => ['nullable', 'regex:/^\+[1-9]\d{7,14}$/']],
         'contact.street' => ['label' => 'Office street address (without city)', 'rules' => ['nullable', 'string', 'max:200']],
         'contact.locality' => ['label' => 'Area and city (e.g. Kankarbagh, Patna)', 'rules' => ['nullable', 'string', 'max:120']],
@@ -35,11 +36,13 @@ class SettingsController extends Controller
         'source.repository_url' => ['label' => 'AGPL source-code URL', 'rules' => ['required', 'url:https', 'max:255']],
     ];
 
+    /** Only the keys this form shows reach the view, never the decrypted secrets of other screens. */
     public function edit(SettingsRepository $settings, Business $business): View
     {
         $this->authorize('settings.view');
+        $values = array_intersect_key($settings->all(), self::FIELDS + ['site.show_source_link' => 1, 'notify.staff_alerts' => 1]);
 
-        return view('admin.settings.edit', ['fields' => self::FIELDS, 'values' => $settings->all(), 'hours' => $business->hours()]);
+        return view('admin.settings.edit', ['fields' => self::FIELDS, 'values' => $values, 'hours' => $business->hours()]);
     }
 
     public function update(Request $request, SettingsRepository $settings): RedirectResponse
@@ -73,6 +76,10 @@ class SettingsController extends Controller
         $showSource = $request->boolean('show_source_link');
         if ((bool) $settings->get('site.show_source_link', false) !== $showSource) {
             $settings->set('site.show_source_link', $showSource, false, 'site');
+        }
+        $staffAlerts = $request->boolean('staff_alerts');
+        if ($request->has('staff_alerts') && (bool) $settings->get('notify.staff_alerts', true) !== $staffAlerts) {
+            $settings->set('notify.staff_alerts', $staffAlerts, false, 'notify');
         }
         if ($settings->get('hours.week') !== $week) {
             $settings->set('hours.week', $week, false, 'hours');

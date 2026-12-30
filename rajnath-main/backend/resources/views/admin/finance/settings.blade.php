@@ -63,9 +63,11 @@
                 @foreach ($packages->push((object) ['id' => null, 'amount_minor' => null, 'bonus_minor' => 0, 'active' => true]) as $p)
                     <li><form method="POST" action="{{ route('admin.payments.package') }}" class="grid grid-cols-[1fr_1fr_auto_auto] items-end gap-2">
                         @csrf <input type="hidden" name="id" value="{{ $p->id }}">
-                        <x-field name="amount" label="Amount (₹)" :value="$p->amount_minor ? $p->amount_minor / 100 : null" :id="'pa-'.($p->id ?? 'new')" />
-                        <x-field name="bonus" label="Bonus (₹)" :value="$p->bonus_minor ? $p->bonus_minor / 100 : null" :id="'pb-'.($p->id ?? 'new')" />
-                        <label class="flex min-h-11 items-center gap-1 text-sm"><input type="checkbox" name="active" value="1" class="size-4 accent-ink-900" @checked($p->active)> On</label>
+                        @php $pf = 'pk-'.($p->id ?? 'new'); @endphp
+                        <input type="hidden" name="_form" value="{{ $pf }}">
+                        @include('admin.catalogue._field', ['form' => $pf, 'name' => 'amount', 'label' => 'Amount (₹)', 'value' => $p->amount_minor ? $p->amount_minor / 100 : null, 'id' => 'pa-'.($p->id ?? 'new'), 'extra' => ['inputmode' => 'decimal']])
+                        @include('admin.catalogue._field', ['form' => $pf, 'name' => 'bonus', 'label' => 'Bonus (₹)', 'value' => $p->bonus_minor ? $p->bonus_minor / 100 : null, 'id' => 'pb-'.($p->id ?? 'new'), 'extra' => ['inputmode' => 'decimal']])
+                        <label class="flex min-h-11 items-center gap-1 text-sm"><input type="checkbox" name="active" value="1" class="size-4 accent-ink-900" @checked(old('_form') === $pf ? old('active') : $p->active)> On</label>
                         <button class="btn-outline px-3">{{ $p->id ? 'Save' : 'Add' }}</button>
                     </form></li>
                 @endforeach

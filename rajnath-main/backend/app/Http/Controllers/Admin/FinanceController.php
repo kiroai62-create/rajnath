@@ -3,22 +3,23 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Domain\Ledger\Ledger;
+use App\Domain\Notify\Notifier;
+use App\Domain\Payments\Checkout;
 use App\Domain\Payments\Coupons;
 use App\Domain\Payments\Invoices;
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Payments\Razorpay;
 use App\Domain\Payments\Reconciler;
 use App\Domain\Payments\Refunds;
-use App\Domain\Payments\PaymentPlan;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Store\Shiprocket;
-use App\Domain\Notify\Notifier;
-use App\Domain\Payments\Checkout;
 use App\Http\Controllers\Controller;
 use App\Support\Audit\AuditLogger;
 use App\Support\Money;
 use App\Support\Pdf\Documents;
 use App\Support\Settings\SettingsRepository;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -45,19 +46,28 @@ class FinanceController extends Controller
                 'Gateway clearing' => (int) (DB::table('ledger_accounts')->where('code', 'gateway_clearing')->value('balance_minor') ?? 0),
                 'Refunds in flight' => (int) (DB::table('ledger_accounts')->where('code', 'refunds_payable')->value('balance_minor') ?? 0),
             ],
-            'refunds' => DB::table('refunds')->join('orders', 'orders.id', '=', 'refunds.order_id')->select('refunds.*', 'orders.ref as order_ref')->orderByDesc('refunds.id')->limit(20)->get(),
+            'awaiting' => self::refundRows()->where('refunds.status', 'requested')->orderBy('refunds.id')->get(),
+            'refunds' => self::refundRows()->orderByDesc('refunds.id')->limit(20)->get(),
             'findings' => DB::table('reconciliation_findings')->whereNull('resolved_at')->orderByDesc('id')->limit(20)->get(),
         ]);
     }
 
-    public function order(string $ref): View
+    /** Refunds with their order ref and the name of the staff member who asked for them. */
+    private static function refundRows(): Builder
     {
-        $this->authorize('finance.view');
+        return DB::table('refunds')->join('orders', 'orders.id', '=', 'refunds.order_id')->leftJoin('users as rq', 'rq.id', '=', 'refunds.requested_by')
+            ->select('refunds.*', 'orders.ref as order_ref', 'rq.name as requested_by_name');
+    }
+
+    /** Staff who may request refunds (e.g. support) can open the order to do so, as well as finance. */
+    public function order(Request $request, string $ref): View
+    {
+        abort_unless($request->user()->canAny(['finance.view', 'refunds.request']), 403);
         $o = DB::table('orders')->where('ref', $ref)->first();
         abort_unless($o, 404);
 
         return view('admin.finance.order', ['o' => $o, 'snap' => json_decode($o->snapshot, true), 'payments' => DB::table('payments')->where('order_id', $o->id)->get(),
-            'refunds' => DB::table('refunds')->where('order_id', $o->id)->get(), 'customer' => DB::table('users')->find($o->user_id)]);
+            'refunds' => self::refundRows()->where('refunds.order_id', $o->id)->orderBy('refunds.id')->get(), 'customer' => DB::table('users')->find($o->user_id)]);
     }
 
     /** Fixes the date and time of a paid service (no calendar slot) and tells the customer by app, email and WhatsApp. */
@@ -68,7 +78,7 @@ class FinanceController extends Controller
         abort_unless($o && $o->kind === 'service' && in_array($o->status, ['paid', 'partially_refunded'], true), 404);
         abort_if(DB::table('bookings')->where('order_id', $o->id)->exists(), 422, 'This booking has a calendar time; move it from Bookings & hours.');
         $d = $request->validate(['at' => ['required', 'date_format:Y-m-d\TH:i'], 'note' => ['nullable', 'string', 'max:500']]);
-        $at = \Carbon\CarbonImmutable::createFromFormat('Y-m-d\TH:i', $d['at'], 'Asia/Kolkata');
+        $at = CarbonImmutable::createFromFormat('Y-m-d\TH:i', $d['at'], 'Asia/Kolkata');
         if ($at->lt(now('Asia/Kolkata')->subMinutes(30))) {
             return back()->withErrors(['at' => 'Choose the current time or a later time.']);
         }
@@ -238,6 +248,9 @@ class FinanceController extends Controller
             'first_order_only' => ['nullable', 'boolean'], 'active' => ['nullable', 'boolean'],
         ], ['code.regex' => 'Use 3–32 letters, digits, - or _.']);
         try {
+            if ($d['type'] === 'percent' && ! ctype_digit($d['value'])) {
+                throw ValidationException::withMessages(['value' => 'Use a whole number from 1 to 100.']);
+            }
             $value = $d['type'] === 'percent' ? (int) $d['value'] : Money::parseRupees($d['value']);
             $row = ['code' => strtoupper($d['code']), 'description' => $d['description'] ?? null, 'type' => $d['type'], 'value' => $value,
                 'max_discount_minor' => Money::parseRupees($d['max_discount'] ?? null), 'min_order_minor' => Money::parseRupees($d['min_order'] ?? null) ?? 0,
@@ -312,6 +325,12 @@ class FinanceController extends Controller
         }
         if ($row['amount_minor'] < 100) {
             throw ValidationException::withMessages(['amount' => 'Minimum ₹1.']);
+        }
+        if ($row['amount_minor'] > Checkout::RECHARGE_MAX) {
+            throw ValidationException::withMessages(['amount' => 'Maximum ₹'.number_format(Checkout::RECHARGE_MAX / 100).', the same limit as a typed top-up.']);
+        }
+        if ($row['bonus_minor'] > $row['amount_minor']) {
+            throw ValidationException::withMessages(['bonus' => 'The bonus cannot be more than the amount paid.']);
         }
         $d['id'] ?? null ? DB::table('recharge_packages')->where('id', $d['id'])->update($row) : DB::table('recharge_packages')->insert($row + ['created_at' => now()]);
         $audit->record('finance.package_saved', null, $row);

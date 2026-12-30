@@ -15,6 +15,7 @@ use Illuminate\View\View;
 /** Admin › Google & ads: Google Analytics, Search Console, and ads on the free tool pages (several networks). */
 class GoogleController extends Controller
 {
+    /** Only google.*, seo.* and ads.* settings reach the view, never the decrypted secrets of other screens. */
     public function edit(SettingsRepository $settings, Ads $ads): View
     {
         $this->authorize('settings.view');
@@ -24,7 +25,7 @@ class GoogleController extends Controller
         }
 
         return view('admin.google.edit', [
-            'v' => $settings->all(), 'units' => $units, 'chosen' => $ads->groups(), 'adsReady' => $ads->on(), 'adsTxt' => $ads->adsTxt(),
+            'v' => array_filter($settings->all(), fn ($k) => str_starts_with($k, 'google.') || str_starts_with($k, 'seo.') || str_starts_with($k, 'ads.'), ARRAY_FILTER_USE_KEY), 'units' => $units, 'chosen' => $ads->groups(), 'adsReady' => $ads->on(), 'adsTxt' => $ads->adsTxt(),
             'live' => array_keys($ads->units()),
         ]);
     }

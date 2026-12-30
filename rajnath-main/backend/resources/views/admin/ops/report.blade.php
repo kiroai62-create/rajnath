@@ -13,10 +13,20 @@
             @empty<p class="text-ink-600">Waiting for the customer to choose birth details.</p>@endforelse
             @if (isset($chart['matching']))<p class="font-semibold">Guna milan {{ $chart['matching']['total'] }}/36</p>@endif
             @if ($j->question)<p class="mt-3 rounded-xl bg-ivory-100 p-3"><strong>Customer asks:</strong> {{ $j->question }}</p>@endif
-            @if ($j->period_days ?? null)<p class="mt-3"><strong>Period:</strong> {{ \App\Domain\Reports\ReportJobs::periodLabel($j->period_days) }} from {{ \Illuminate\Support\Carbon::parse($j->updated_at)->tz('Asia/Kolkata')->format('d M Y') }}</p>@endif
+            @if ($j->period_days ?? null)<p class="mt-3"><strong>Period:</strong> {{ \App\Domain\Reports\ReportJobs::periodLabel($j->period_days) }} from {{ ($j->period_from ?? null) ? \Illuminate\Support\Carbon::parse($j->period_from)->format('d M Y') : \Illuminate\Support\Carbon::parse($j->created_at, 'UTC')->tz('Asia/Kolkata')->format('d M Y') }}</p>@endif
             @if ($order)<p class="mt-3"><strong>Payment:</strong> {{ \App\Domain\Payments\PaymentPlan::describe($order) ?? 'Paid in full' }}</p>@endif
             @php $ship = ($j->delivery ?? null) ? json_decode(\Illuminate\Support\Facades\Crypt::decryptString($j->delivery), true) : null; @endphp
             @if ($ship)<div class="mt-3 rounded-xl border border-gold-200 bg-gold-50 p-3 text-sm"><strong>Print and post to:</strong> {{ $ship['name'] }}, {{ $ship['phone'] }}<br>{{ $ship['address'] }}, {{ $ship['city'] }} – {{ $ship['pincode'] }}</div>@endif
+            @if ($j->status === 'cancelled')<p class="mt-3 rounded-xl bg-ivory-100 p-3"><strong>Cancelled.</strong> This report will not be prepared.</p>
+            @elseif ($j->status !== 'completed')
+                @if ($order && $order->status === 'refunded')<p class="mt-3 rounded-xl border border-red-200 bg-red-50 p-3" role="alert">This order was refunded. Cancel the report instead of approving it.</p>@endif
+                <details class="mt-4"><summary class="cursor-pointer font-semibold text-danger-700">Cancel this report</summary>
+                    <form method="POST" action="{{ route('admin.ops.report.cancel', $j->ref) }}" class="mt-3 space-y-3" data-confirm="Cancel this report? The customer is told and it cannot be reopened.">@csrf
+                        <x-field name="reason" label="Reason (shown to the customer)" required />
+                        <button class="btn-danger w-full">Cancel report</button>
+                        <p class="text-xs text-ink-600">Issue any refund from Finance › order.</p>
+                    </form></details>
+            @endif
         </section>
         <form method="POST" action="{{ route('admin.ops.report.save', $j->ref) }}" class="card min-w-0 space-y-4 p-5">
             @csrf <h2 class="text-lg">Review the report ({{ $j->language === 'hi' ? 'Hindi' : 'English' }})</h2>
@@ -33,7 +43,7 @@
                     <div class="flex flex-wrap items-end justify-between gap-2">
                         <label for="s-{{ $k }}" class="field-label">{{ $h }} @if ($isNote)<span class="font-normal text-ink-600">— written by Acharya Ji only (optional); shown first in the report</span>@endif</label>
                         <span class="flex items-center gap-2 text-xs text-ink-600">{{ number_format($len ? str_word_count(strip_tags((string) old("sections.$k", $sections[$k] ?? ''))) ?: (int) round($len / 6) : 0) }} words
-                            @if (! $isNote && $j->status === 'in_preparation' && $aiReady && $chart)<button form="ai-section" name="section" value="{{ $k }}" class="btn-ghost min-h-8 px-2 text-xs" onclick="return confirm('Rewrite this section with AI? Your text in this section will be replaced.')">Rewrite with AI</button>@endif</span>
+                            @if (! $isNote && $j->status === 'in_preparation' && $aiReady && $chart)<button form="ai-section" name="section" value="{{ $k }}" class="btn-ghost min-h-8 px-2 text-xs" data-confirm="Rewrite this section with AI? Your text in this section will be replaced.">Rewrite with AI</button>@endif</span>
                     </div>
                     <textarea id="s-{{ $k }}" name="sections[{{ $k }}]" rows="{{ $isNote ? 5 : 12 }}" maxlength="30000" class="input mt-1" @disabled($j->status !== 'in_preparation')>{{ old("sections.$k", $sections[$k] ?? '') }}</textarea>
                 </div>
@@ -47,7 +57,7 @@
         @if ($j->status === 'in_preparation' && $aiReady && $chart)
             <div class="xl:col-start-2">
                 <x-ai-picker form="ai-whole" :choices="$aiChoices" :default="$aiDefault" :pick="$aiPick" job="reports" :busy="$aiBusy">
-                    <form method="POST" id="ai-whole" action="{{ route('admin.ops.report.ai', $j->ref) }}" onsubmit="return confirm('Replace the current text with a new AI draft?')">@csrf<button class="btn-primary min-h-10" @disabled($aiBusy)>{{ ($j->ai_drafted_at ?? null) ? 'Rewrite the whole report with AI' : 'Write the report with AI now' }}</button></form>
+                    <form method="POST" id="ai-whole" action="{{ route('admin.ops.report.ai', $j->ref) }}" data-confirm="Replace the current text with a new AI draft?">@csrf<button class="btn-primary min-h-10" @disabled($aiBusy)>{{ ($j->ai_drafted_at ?? null) ? 'Rewrite the whole report with AI' : 'Write the report with AI now' }}</button></form>
                 </x-ai-picker>
             </div>
         @endif

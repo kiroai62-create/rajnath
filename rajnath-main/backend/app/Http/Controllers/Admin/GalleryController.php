@@ -145,6 +145,7 @@ class GalleryController extends Controller
         if ($d['cover'] ?? false) {
             DB::table('gallery_albums')->where('id', $a->id)->update(['cover_item_id' => $i->id, 'updated_at' => now()]);
         }
+        $this->audit->record('gallery.item_updated', null, ['album' => $a->ref, 'item' => $i->id, 'cover' => (bool) ($d['cover'] ?? false)]);
         $this->changed();
 
         return back()->with('status', 'Saved.');
@@ -165,7 +166,7 @@ class GalleryController extends Controller
         }
         try {
             if (! $ai->available()) {
-                throw new RuntimeException('AI is not switched on. Add a key in Admin › AI assistant first.');
+                throw new RuntimeException('AI is not switched on. Add a key in Admin › AI & automation › AI control centre first.');
             }
             $album = json_encode(['title' => $a->title, 'category' => Gallery::CATEGORIES[$a->category] ?? $a->category, 'date' => $a->event_date, 'place' => $a->location, 'description' => Str::limit((string) $a->description, 1200)], JSON_UNESCAPED_UNICODE);
             [, , $text] = $ai->complete([

@@ -266,6 +266,10 @@ class Slots
         $now = CarbonImmutable::now('UTC');
         try {
             DB::transaction(function () use ($b, $start, $end, $units, $resource, $note, $now) {
+                // The customer may have cancelled since the page was loaded: never re-block a cancelled booking's slot.
+                if (DB::table('bookings')->where('id', $b->id)->lockForUpdate()->value('status') !== 'confirmed') {
+                    throw ValidationException::withMessages(['start_local' => 'This booking was cancelled or closed meanwhile. Reload the page.']);
+                }
                 DB::table('booking_units')->where('booking_id', $b->id)->delete();
                 foreach ($units as $u) {
                     DB::table('booking_units')->insert(['booking_id' => $b->id, 'resource_key' => $resource, 'unit_start' => $u]);
@@ -313,26 +317,35 @@ class Slots
         return $out;
     }
 
+    /**
+     * Staff save the meeting link, or close the consultation as completed / no-show. Only confirmed bookings can be
+     * changed, and closing is possible only once the consultation has started (nothing may complete a future
+     * booking). Closing is a conditional UPDATE, so the payout and the review invite happen once.
+     */
     public function setOutcome(object $b, string $status, ?string $link, User $staff): void
     {
-        $data = ['updated_at' => now()];
+        $closing = in_array($status, ['completed', 'no_show'], true);
+        if ($b->status !== 'confirmed') {
+            throw ValidationException::withMessages([$closing ? 'status' : 'meeting_link' => 'Only confirmed bookings can be changed.']);
+        }
+        if ($closing && CarbonImmutable::parse($b->start_utc, 'UTC')->isFuture()) {
+            throw ValidationException::withMessages(['status' => 'You can close a consultation once it has started.']);
+        }
         if ($link !== null && $link !== $b->meeting_link) {
             app(Meetings::class)->setManual($b, $link);
         }
-        if (in_array($status, ['completed', 'no_show'], true)) {
-            if ($b->status !== 'confirmed') {
-                throw ValidationException::withMessages(['status' => 'Only confirmed bookings can be closed.']);
-            }
-            $data['status'] = $status;
+        if ($closing) {
+            DB::transaction(function () use ($b, $status) {
+                if (! DB::table('bookings')->where('id', $b->id)->where('status', 'confirmed')->update(['status' => $status, 'updated_at' => now()])) {
+                    throw ValidationException::withMessages(['status' => 'This booking was already closed or cancelled.']);
+                }
+                if ($status === 'completed' && $b->practitioner_id) {
+                    app(Payouts::class)->accrue(DB::table('bookings')->find($b->id));
+                }
+            });
         }
-        DB::transaction(function () use ($b, $data, $status) {
-            DB::table('bookings')->where('id', $b->id)->update($data);
-            if ($status === 'completed' && $b->practitioner_id) {
-                app(Payouts::class)->accrue(DB::table('bookings')->find($b->id));
-            }
-        });
         $this->audit->record('booking.updated', null, ['booking' => $b->ref, 'status' => $status], $staff);
-        if ($status === 'completed' && $b->status === 'confirmed') {
+        if ($status === 'completed') {
             app(Reviews::class)->invite($b->order_id ? (int) $b->order_id : null);
         }
         if ($link !== null && $link !== $b->meeting_link) {

@@ -68,7 +68,7 @@ class LanguageController extends Controller
         $this->authorize('content.publish');
         $data = $request->validate(['locale' => ['required', Rule::in(['all', ...array_keys(config('locales.available'))])], 'retry' => ['nullable', 'boolean']]);
         if (! $this->translations->aiConfigured()) {
-            return back()->withErrors(['locale' => 'Add an AI key first in Admin › AI assistant (Groq, Gemini, Cloudflare or OpenAI), and switch that provider on.']);
+            return back()->withErrors(['locale' => 'Add an AI key first in Admin › AI & automation › AI control centre (Groq, Gemini, Cloudflare or OpenAI), and switch that provider on.']);
         }
         $locales = $data['locale'] === 'all' ? array_values(array_diff(SetLocale::enabled(), ['en'])) : [$data['locale']];
         if (! empty($data['retry'])) {

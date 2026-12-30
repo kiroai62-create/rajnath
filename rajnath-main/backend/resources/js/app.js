@@ -182,21 +182,30 @@ Alpine.data('waQr', () => ({
 
 // Admin › WhatsApp inbox conversation: starts at the newest message, quick replies, Enter to send,
 // and refreshes every 25 s unless the team member is typing or reading older messages.
+// WhatsApp conversation: reloads every 25 s for new messages, but never while the team is typing in any field of
+// the page (reply box, customer notes, name) or has an input focused, so nothing typed is lost.
 Alpine.data('waChat', () => ({
-    editing: false, timer: null,
+    editing: false, dirty: false, timer: null, onInput: null,
     init() {
         const log = this.$refs.log; if (log) log.scrollTop = log.scrollHeight;
+        this.onInput = (e) => { if (e.target !== this.$refs.text && e.target.closest && e.target.closest('form')) this.dirty = true; };
+        document.addEventListener('input', this.onInput);
         this.timer = setInterval(() => {
             const l = this.$refs.log;
             const reading = l && l.scrollHeight - l.clientHeight - l.scrollTop > 60;
-            if (!this.editing && !reading && !String(window.getSelection())) window.location.reload();
+            const a = document.activeElement;
+            const focused = a && a !== this.$refs.text && a.matches('input:not([type=hidden]), textarea, select');
+            if (!this.editing && !this.dirty && !focused && !reading && !String(window.getSelection())) window.location.reload();
         }, 25000);
     },
-    destroy() { clearInterval(this.timer); },
+    destroy() { clearInterval(this.timer); document.removeEventListener('input', this.onInput); },
     typing() { this.editing = this.$refs.text.value.trim() !== ''; },
     useQuick(e) { this.$refs.text.value = e.currentTarget.dataset.t; this.editing = true; this.$refs.text.focus(); },
     onKey(e) {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (this.$refs.text.value.trim()) this.$refs.form.submit(); }
+        if (e.key !== 'Enter' || e.shiftKey) return;
+        e.preventDefault();
+        const send = this.$refs.form.querySelector('button');
+        if (this.$refs.text.value.trim() && !(send && send.disabled)) this.$refs.form.requestSubmit(send || undefined);
     },
 }));
 
@@ -208,6 +217,35 @@ Alpine.data('aiMirror', () => ({
     copy(el) { document.querySelectorAll('[data-ai-mirror="' + el.dataset.aiSource + '"]').forEach((m) => { m.value = el.value; }); },
     mirror(e) { this.copy(e.target); },
 }));
+
+// Confirmation before destructive actions. The CSP blocks inline onsubmit/onclick handlers, so forms and submit
+// buttons carry data-confirm="question" instead. data-confirm-if="field=value" asks only when that field of the form
+// has that value (e.g. the bulk action "delete"). A form is also guarded against a second submit while it is sending.
+document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement)) { return; }
+    const from = e.submitter && e.submitter.dataset.confirm ? e.submitter : form;
+    const msg = from.dataset.confirm;
+    if (msg) {
+        const cond = from.dataset.confirmIf;
+        let ask = true;
+        if (cond) {
+            const [field, value] = cond.split('=');
+            const el = form.elements.namedItem(field);
+            ask = !!el && el.value === value;
+        }
+        if (ask && !window.confirm(msg)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    }
+}, true);
+// Second press while a normal (page-loading) POST form is still sending is ignored; forms handled by script are left alone.
+document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || e.defaultPrevented || form.method.toLowerCase() !== 'post' || form.target === '_blank') { return; }
+    if (form.dataset.sending === '1') { e.preventDefault(); return; }
+    form.dataset.sending = '1';
+    setTimeout(() => { delete form.dataset.sending; }, 8000);   // allows a retry if the page did not change
+});
+window.addEventListener('pageshow', () => document.querySelectorAll('form[data-sending]').forEach((f) => { delete f.dataset.sending; }));
 
 // Reloads the page after data-seconds (an AI draft is being written in the background).
 Alpine.data('autoRefresh', () => ({

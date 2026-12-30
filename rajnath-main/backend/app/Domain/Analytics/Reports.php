@@ -105,9 +105,9 @@ class Reports
 
     /**
      * Recent visits for the visitor explorer, newest first: who (signed-in name), where from, device, entry page,
-     * pages, time on screen.
+     * pages, time on screen. Names are only looked up with $withNames (callers pass customers.view).
      */
-    public function sessions(array $filters = [], int $perPage = 40, string $pageName = 'page'): LengthAwarePaginator
+    public function sessions(array $filters = [], int $perPage = 40, string $pageName = 'page', bool $withNames = false): LengthAwarePaginator
     {
         $q = $this->events(['pageview', 'engage', 'click'])
             ->when($filters['sessions'] ?? null, fn ($w, $sub) => $w->whereIn('session', $sub))
@@ -125,7 +125,7 @@ class Reports
 
         $page = $q->paginate($perPage, ['*'], $pageName)->withQueryString();
         $entry = DB::table('analytics_events')->whereIn('id', collect($page->items())->pluck('first_id')->filter())->pluck('path', 'id');
-        $names = DB::table('users')->whereIn('id', collect($page->items())->pluck('user_id')->filter())->pluck('name', 'id');
+        $names = $withNames ? DB::table('users')->whereIn('id', collect($page->items())->pluck('user_id')->filter())->pluck('name', 'id') : collect();
         foreach ($page->items() as $row) {
             $row->entry = $entry[$row->first_id] ?? null;
             $row->name = $row->user_id ? ($names[$row->user_id] ?? null) : null;
@@ -184,11 +184,11 @@ class Reports
 
     /**
      * Visits that opened a free tool or free page, newest first, with the time spent on free pages, the tools used
-     * and the whole visit (pages, clicks, time) like the visitor explorer.
+     * and the whole visit (pages, clicks, time) like the visitor explorer. Names only with $withNames.
      */
-    public function freeToolSessions(int $perPage = 25): LengthAwarePaginator
+    public function freeToolSessions(int $perPage = 25, bool $withNames = false): LengthAwarePaginator
     {
-        $page = $this->sessions(['sessions' => $this->freeEvents('pageview')->select('session')->distinct()], $perPage, 'vpage');
+        $page = $this->sessions(['sessions' => $this->freeEvents('pageview')->select('session')->distinct()], $perPage, 'vpage', $withNames);
         $ids = collect($page->items())->pluck('session');
         $free = $this->freeEvents('engage')->whereIn('session', $ids)->selectRaw('session, sum(value) as secs')->groupBy('session')->pluck('secs', 'session');
         $pages = $this->freeEvents('pageview')->whereIn('session', $ids)->selectRaw('session, group_concat(distinct '.self::FREE_KEY.' separator ",") as tools')->groupBy('session')->pluck('tools', 'session');

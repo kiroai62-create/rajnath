@@ -12,12 +12,12 @@
         <div><label for="v-s" class="field-label">Came from</label><input id="v-s" name="source" value="{{ $f['source'] ?? '' }}" placeholder="google, instagram, direct" class="input min-h-10"></div>
         <button class="btn-outline min-h-10">Filter</button>
     </form>
-    <p class="mt-3 max-w-3xl text-sm text-ink-600">Every visit by a real browser, newest first. Bots and crawlers are not counted. Open a visit to see each page in order, the clicks, time on screen and how far the page was scrolled. A name appears when the person was signed in; open it for everything that person did.</p>
+    <p class="mt-3 max-w-3xl text-sm text-ink-600">Every visit by a real browser, newest first. Bots and crawlers are not counted. Open a visit to see each page in order, the clicks, time on screen and how far the page was scrolled. A name appears when the person was signed in and you may see customers; open it for everything that person did.</p>
     <div class="table-wrap mt-3" role="region" aria-label="Visits" tabindex="0"><table class="table">
         <thead><tr><th scope="col">Started (IST)</th><th scope="col">Who</th><th scope="col">From</th><th scope="col">Device</th><th scope="col">First page</th><th scope="col">Pages</th><th scope="col">Clicks</th><th scope="col">Time</th><th scope="col">Scrolled</th><th scope="col"></th></tr></thead>
         <tbody>@forelse ($rows as $v)<tr>
             <td class="whitespace-nowrap">{{ \Illuminate\Support\Carbon::parse($v->started, 'UTC')->tz('Asia/Kolkata')->format('d M, g:i A') }}</td>
-            <td>@if ($v->name)<a href="{{ route('admin.analytics.person', $v->user_id) }}">{{ $v->name }}</a>@else<span class="text-ink-600">Visitor {{ substr($v->visitor, 0, 6) }}</span>@endif @if ($v->is_new)<span class="badge-gold ml-1">new</span>@endif</td>
+            <td>@if ($v->name)<a href="{{ route('admin.analytics.person', $v->user_id) }}">{{ $v->name }}</a>@elseif ($v->user_id)<span class="text-ink-600">Signed-in customer</span>@else<span class="text-ink-600">Visitor {{ substr($v->visitor, 0, 6) }}</span>@endif @if ($v->is_new)<span class="badge-gold ml-1">new</span>@endif</td>
             <td>{{ $v->referrer ?: 'Direct' }}@if ($v->campaign)<br><span class="text-xs text-ink-600">{{ $v->campaign }}</span>@endif<br><span class="text-xs text-ink-600">{{ $C::countryName($v->country) }}</span></td>
             <td class="text-sm">{{ ucfirst((string) $v->device) }}<br><span class="text-xs text-ink-600">{{ $v->os }} · {{ $v->browser }}</span></td>
             <td class="max-w-[14rem] truncate text-sm" title="{{ $v->entry }}">{{ $v->entry }}</td>

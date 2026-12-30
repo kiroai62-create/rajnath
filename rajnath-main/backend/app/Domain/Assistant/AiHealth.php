@@ -33,7 +33,7 @@ class AiHealth
     {
         self::record('missing', null, 'AI assistant needs an API key',
             "Visitors are using the AI assistant on the website and app, but no AI provider key is set up, so they are getting basic answers from the website only.\n\n"
-            ."Please open Admin › AI assistant, paste a key (Groq and Gemini have free keys), tick the provider and \"Assistant switched on\", save, then press Test.\n"
+            ."Please open Admin › AI & automation › AI control centre, paste a key (Groq and Gemini have free keys), tick \"Use in automatic rotation\", switch AI on under \"Features & limits\", save, then press \"Test all now\".\n"
             .'As soon as a key works, the assistant answers with live AI (and web search), and Rashifal is written automatically.');
     }
 
@@ -42,7 +42,7 @@ class AiHealth
     {
         self::record('failing', mb_substr($error, 0, 400), 'AI key is not working, please check or change it',
             "The AI provider(s) returned an error, so visitors are getting basic answers from the website only.\n\nError: ".mb_substr($error, 0, 400)."\n\n"
-            .'Please open Admin › AI assistant, press Test for each provider, and paste a new key if one has expired or run out of quota.');
+            .'Please open Admin › AI & automation › AI control centre, press "Test all now", and paste a new key if one has expired or run out of quota.');
     }
 
     public static function ok(): void

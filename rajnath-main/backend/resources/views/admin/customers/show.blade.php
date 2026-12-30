@@ -19,6 +19,9 @@
                 @endforelse
             </ul>
         </section>
+        @if ($c->status === 'anonymized')
+        <p class="card h-fit p-5 text-sm">This account was deleted (anonymised) at the customer's request. It cannot be reactivated.</p>
+        @else
         @can('customers.restrict')
         <form method="POST" action="{{ route('admin.customers.status', $c) }}" class="card h-fit space-y-4 p-5">
             @csrf @method('PUT')
@@ -29,5 +32,6 @@
             <button class="{{ $c->isActive() ? 'btn-danger' : 'btn-primary' }} w-full">{{ $c->isActive() ? 'Suspend & sign out everywhere' : 'Reactivate' }}</button>
         </form>
         @endcan
+        @endif
     </div>
 </x-layouts.admin>

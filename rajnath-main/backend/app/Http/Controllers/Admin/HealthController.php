@@ -16,6 +16,7 @@ use App\Support\Pdf\Pdf;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
 use Throwable;
@@ -28,6 +29,12 @@ use Throwable;
 class HealthController extends Controller
 {
     public const HEARTBEAT = 'ops:scheduler:heartbeat';
+
+    /** Unix time the queue worker last ran a probe job. */
+    public const QUEUE_HEARTBEAT = 'ops:queue:heartbeat';
+
+    /** Unix time the oldest unanswered probe job was queued. */
+    public const QUEUE_PROBE = 'ops:queue:probe';
 
     public function __invoke(): View
     {
@@ -64,16 +71,7 @@ class HealthController extends Controller
 
             return [$pct !== null && $pct < 10 ? 'warn' : 'ok', 'Writable'.($free ? ' · '.round($free / 1073741824, 1).' GB free'.($pct !== null ? " ($pct%)" : '') : '')];
         });
-        $add('Queue', function () {
-            if (config('queue.default') === 'sync') {
-                return ['ok', 'Jobs run immediately (sync driver)'];
-            }
-            $pending = DB::table('jobs')->count();
-            $oldest = DB::table('jobs')->min('created_at');
-            $age = $oldest ? now()->timestamp - (int) $oldest : 0;
-
-            return [$age > 600 ? 'fail' : 'ok', $pending.' waiting'.($oldest ? ' · oldest '.intdiv($age, 60).' min' : '').($age > 600 ? ' — is the queue worker running?' : '')];
-        });
+        $add('Queue', fn () => $this->queueCheck());
         $add('Failed jobs (24 h)', function () {
             $n = DB::table('failed_jobs')->where('failed_at', '>', now()->subDay())->count();
 
@@ -122,5 +120,63 @@ class HealthController extends Controller
             'failed' => DB::table('failed_jobs')->orderByDesc('id')->limit(10)->get(['uuid', 'queue', 'exception', 'failed_at']),
             'app' => ['Environment' => app()->environment(), 'Debug mode' => config('app.debug') ? 'ON — turn off in production' : 'off', 'PHP' => PHP_VERSION, 'Laravel' => app()->version(),
                 'Time (IST)' => now('Asia/Kolkata')->format('d M Y, g:i A')]]);
+    }
+
+    /**
+     * Queue check for the configured connection (Redis in production, also database): jobs waiting, age of the
+     * oldest one, and whether a worker really runs jobs. A small probe job is queued; the worker writes
+     * QUEUE_HEARTBEAT when it runs it. A probe left unanswered for 5 minutes means no worker is running.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function queueCheck(): array
+    {
+        $connection = (string) config('queue.default');
+        if ($connection === 'sync') {
+            return ['ok', 'Jobs run immediately (sync driver)'];
+        }
+        $queue = Queue::connection($connection);
+        $pending = $queue->size();
+        $oldest = method_exists($queue, 'creationTimeOfOldestPendingJob') ? $queue->creationTimeOfOldestPendingJob() : null;
+        $age = $oldest ? max(0, now()->timestamp - (int) $oldest) : 0;
+        $waiting = $pending.' waiting'.($oldest ? ' · oldest '.intdiv($age, 60).' min' : '')." ($connection)";
+
+        $now = now()->timestamp;
+        $probe = Cache::get(self::QUEUE_PROBE);
+        $beat = Cache::get(self::QUEUE_HEARTBEAT);
+        if (! $probe) {
+            self::probeQueue();
+
+            return [$age > 600 ? 'fail' : 'warn', $waiting.' · test job sent to the worker, reload in a minute'];
+        }
+        if (! $beat || $beat < $probe) {
+            $wait = $now - (int) $probe;
+            if ($wait > 300 && Cache::add(self::QUEUE_PROBE.':retry', 1, 300)) {
+                self::probeQueue();
+            }
+
+            return $wait > 300 || $age > 600
+                ? ['fail', $waiting.' · the worker has not run a job for '.intdiv($wait, 60).' min — is the queue worker running?']
+                : ['ok', $waiting.' · test job sent '.$wait.' s ago'];
+        }
+        if ($now - (int) $probe > 60) {
+            self::probeQueue();
+        }
+
+        return [$age > 600 ? 'fail' : 'ok', $waiting.' · worker ran a job '.intdiv($now - (int) $beat, 60).' min ago'.($age > 600 ? ' — is the queue worker keeping up?' : '')];
+    }
+
+    /**
+     * Queues the probe job that proves a worker is running. While an earlier probe is unanswered its time is
+     * kept, so calling this from the scheduler every minute still lets a stopped worker show up.
+     */
+    public static function probeQueue(): void
+    {
+        $probe = Cache::get(self::QUEUE_PROBE);
+        $beat = Cache::get(self::QUEUE_HEARTBEAT);
+        if (! $probe || ($beat && $beat >= $probe)) {
+            Cache::forever(self::QUEUE_PROBE, now()->timestamp);
+        }
+        dispatch(static fn () => Cache::forever(HealthController::QUEUE_HEARTBEAT, now()->timestamp));
     }
 }

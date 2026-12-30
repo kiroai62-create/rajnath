@@ -26,7 +26,7 @@ class WritingHelper
     public function run(string $action, string $field, string $text, string $context, string $instructions = ''): string
     {
         if (! $this->ai->available()) {
-            throw new RuntimeException('AI is not switched on. Add a key in Admin › AI assistant first.');
+            throw new RuntimeException('AI is not switched on. Add a key in Admin › AI & automation › AI control centre first.');
         }
         $b = config('brand');
         $markdown = preg_match('/body|description|biography|answer|content/i', $field) ? 'Markdown is allowed (headings with ##, lists with -). ' : 'Plain text only. ';

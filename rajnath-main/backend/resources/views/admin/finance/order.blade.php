@@ -13,14 +13,17 @@
                 @if ((int) $o->tax_minor > 0)<div><dt class="text-ink-600">GST included</dt><dd class="font-medium tabular-nums">{{ \App\Support\Money::format((int) $o->tax_minor) }}</dd></div>@endif
             </dl>
             @php $invs = \Illuminate\Support\Facades\DB::table('invoices')->where('order_id', $o->id)->orderBy('id')->get(); @endphp
-            @if ($invs->isNotEmpty())
+            @if ($invs->isNotEmpty() && auth()->user()->can('finance.view'))
                 <h2 class="mt-6 text-base">Invoices</h2>
                 <ul class="mt-2 space-y-1">@foreach ($invs as $inv)<li>{{ $inv->type === 'invoice' ? 'Tax invoice' : 'Credit note' }} {{ $inv->number }} · {{ \App\Support\Money::format((int) $inv->total_minor) }} · <a href="{{ route('admin.finance.invoice', $inv->ref) }}">View</a> · <a href="{{ route('admin.finance.invoice', [$inv->ref, 'pdf' => 1]) }}">PDF</a></li>@endforeach</ul>
             @endif
             <h2 class="mt-6 text-base">Payments</h2>
             <ul class="mt-2 space-y-1">@foreach ($payments as $p)<li>{{ $p->provider_order_id }} · {{ $p->provider_payment_id ?? '—' }} · {{ \App\Support\Money::format((int) $p->amount_minor) }} · <strong>{{ $p->status }}</strong> {{ $p->error }}</li>@endforeach</ul>
             <h2 class="mt-6 text-base">Refunds</h2>
-            <ul class="mt-2 space-y-1">@forelse ($refunds as $r)<li>{{ \App\Support\Money::format((int) $r->amount_minor) }} to {{ $r->destination }} · {{ $r->status }} · {{ $r->reason }}</li>@empty<li class="text-ink-600">None</li>@endforelse</ul>
+            <ul class="mt-2 space-y-3">@forelse ($refunds as $r)<li>{{ \App\Support\Money::format((int) $r->amount_minor) }} to {{ $r->destination }} · {{ $r->status }} · {{ $r->reason }}
+                <span class="text-xs text-ink-600">· asked by {{ $r->requested_by_name ?? '—' }}, {{ \Illuminate\Support\Carbon::parse($r->created_at)->tz('Asia/Kolkata')->format('d M, g:i A') }} IST</span>
+                @if ($r->error)<br><span class="text-xs text-danger-700">{{ $r->error }}</span>@endif
+                @if ($r->status === 'requested')<div class="mt-2">@include('admin.finance._refund-decision')</div>@endif</li>@empty<li class="text-ink-600">None</li>@endforelse</ul>
             <details class="mt-6"><summary class="cursor-pointer text-ink-600">Purchase snapshot</summary><pre class="mt-2 overflow-x-auto rounded-xl bg-ivory-100 p-3 text-xs">{{ json_encode($snap, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre></details>
         </section>
         <div class="space-y-6">

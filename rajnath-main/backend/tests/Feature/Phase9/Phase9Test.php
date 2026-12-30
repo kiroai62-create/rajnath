@@ -517,6 +517,7 @@ class Phase9Test extends TestCase
         $u = $this->customer();
         [$b, $r] = app(Slots::class)->hold($u, $this->teamVariant(), '2026-11-03T04:30Z', null, null, 'rf', false, $p->ref);
         $this->capture($r['order']);
+        Carbon::setTestNow('2026-11-03 05:10:00'); // a consultation is closed once it has started
         app(Slots::class)->setOutcome(DB::table('bookings')->find($b->id), 'completed', null, $this->makeStaff(['administrator']));
         $order = DB::table('orders')->find($r['order']->id);
         app(Refunds::class)->policyRefundToWallet($order, 40000, 'Partial goodwill refund');

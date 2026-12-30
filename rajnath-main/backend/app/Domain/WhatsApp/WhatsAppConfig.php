@@ -33,9 +33,10 @@ class WhatsAppConfig
         return isset(self::MODES[$m]) ? $m : 'off';
     }
 
+    /** Phone number ID, access token and App secret are all set (without the secret incoming messages are rejected). */
     public function cloudConfigured(): bool
     {
-        return (bool) ($this->settings->get('whatsapp.cloud.phone_number_id') && $this->settings->get('whatsapp.cloud.token'));
+        return (bool) ($this->settings->get('whatsapp.cloud.phone_number_id') && $this->settings->get('whatsapp.cloud.token') && $this->settings->get('whatsapp.cloud.app_secret'));
     }
 
     public function sidecarConfigured(): bool

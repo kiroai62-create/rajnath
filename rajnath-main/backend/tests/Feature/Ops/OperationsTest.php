@@ -295,6 +295,9 @@ class OperationsTest extends TestCase
         $this->asStaff($staff)->put(route('admin.ops.booking', $b->ref), ['meeting_link' => 'http://insecure.example'])->assertSessionHasErrors('meeting_link');
         $this->asStaff($staff)->put(route('admin.ops.booking', $b->ref), ['meeting_link' => 'https://meet.example.com/abc'])->assertSessionHasNoErrors()->assertRedirect();
         $this->actingAs($u)->get(route('account.bookings'))->assertSee('https://meet.example.com/abc');
+        // A consultation can be closed only once it has started
+        $this->asStaff($staff)->put(route('admin.ops.booking', $b->ref), ['status' => 'completed'])->assertSessionHasErrors('status');
+        Carbon::setTestNow('2026-11-03 04:35:00');
         $this->asStaff($staff)->put(route('admin.ops.booking', $b->ref), ['status' => 'completed'])->assertSessionHasNoErrors()->assertRedirect();
         $this->assertSame('completed', DB::table('bookings')->find($b->id)->status);
 
@@ -573,9 +576,11 @@ class OperationsTest extends TestCase
         $h = DB::table('horoscopes')->first();
         $this->get('/rashifal')->assertOk()->assertDontSee($body);
 
-        $this->asStaff($author)->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'publish'])->assertSessionHasErrors('decision');
-        $this->asStaff($this->makeStaff(['content_author']))->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'publish'])->assertForbidden();
-        $this->asStaff($publisher)->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'publish'])->assertSessionHasNoErrors()->assertRedirect();
+        $this->asStaff($author)->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'publish', 'version' => $h->version])->assertSessionHasErrors('decision');
+        $this->asStaff($this->makeStaff(['content_author']))->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'publish', 'version' => $h->version])->assertForbidden();
+        $this->asStaff($publisher)->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'publish', 'version' => $h->version + 1])->assertSessionHasErrors('decision');
+        $this->asStaff($publisher)->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'publish', 'version' => $h->version])->assertSessionHasNoErrors()->assertRedirect();
+        $this->asStaff($publisher)->post(route('admin.ops.horoscope.decide', $h->id), ['decision' => 'reject', 'version' => $h->version])->assertSessionHasErrors('decision');
         $this->get('/rashifal')->assertOk()->assertSee($body)->assertSee('मेष');
 
         Carbon::setTestNow('2026-11-03 03:00:00');

@@ -42,7 +42,7 @@
             <tbody>
             @forelse ($freeVisits as $v)
                 <tr><td class="whitespace-nowrap">{{ \Illuminate\Support\Carbon::parse($v->started, 'UTC')->tz('Asia/Kolkata')->format('d M, g:i A') }}</td>
-                    <td>@if ($v->name)<a href="{{ route('admin.analytics.person', $v->user_id) }}">{{ $v->name }}</a>@else Visitor {{ substr((string) $v->visitor, 0, 6) }}@endif @if ($v->is_new)<span class="badge-gold">new</span>@endif</td>
+                    <td>@if ($v->name)<a href="{{ route('admin.analytics.person', $v->user_id) }}">{{ $v->name }}</a>@elseif ($v->user_id) Signed-in customer @else Visitor {{ substr((string) $v->visitor, 0, 6) }}@endif @if ($v->is_new)<span class="badge-gold">new</span>@endif</td>
                     <td class="text-xs">{{ $v->referrer ?: 'Direct' }}<br><span class="text-ink-600">{{ $C::countryName($v->country) }}</span></td>
                     <td class="text-xs">{{ ucfirst((string) $v->device) }}<br><span class="text-ink-600">{{ $v->os }} · {{ $v->browser }}</span></td>
                     <td class="max-w-xs text-xs">{{ collect($v->free_pages)->map(fn ($k) => $T[$k] ?? $k)->implode(', ') }}</td>

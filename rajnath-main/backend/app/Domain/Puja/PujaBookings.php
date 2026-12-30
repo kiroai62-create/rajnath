@@ -26,6 +26,9 @@ use Illuminate\Validation\ValidationException;
  * Only suppliers with a verified, unexpired authorisation and linked to the offering can be
  * assigned. Sankalp details are encrypted; proof files are private and shown only to the customer
  * and fulfilment staff. No outcome is promised.
+ * Every transition is a conditional UPDATE on the expected status, so a double click or two staff
+ * members acting together change the booking (and notify the customer) only once. Work for a
+ * fully refunded order is refused; such bookings are cancelled.
  */
 class PujaBookings
 {
@@ -118,7 +121,14 @@ class PujaBookings
         if ($at->isPast()) {
             throw ValidationException::withMessages(['scheduled_at' => 'Choose a future date and time.']);
         }
-        DB::table('puja_bookings')->where('id', $b->id)->update(['supplier_id' => $s->id, 'scheduled_at' => $at->utc(), 'live_link' => $liveLink, 'customer_note' => $note, 'status' => 'scheduled', 'updated_at' => now()]);
+        $this->refuseIfRefunded($b, 'scheduled_at');
+        $row = ['supplier_id' => $s->id, 'scheduled_at' => $at->utc()->format('Y-m-d H:i:s'), 'live_link' => $liveLink, 'customer_note' => $note, 'status' => 'scheduled'];
+        if ($b->status === 'scheduled' && $row == array_intersect_key((array) $b, $row)) {
+            return; // the same schedule sent again (double click): nothing changed, nobody is notified twice
+        }
+        if (! DB::table('puja_bookings')->where('id', $b->id)->whereIn('status', ['requested', 'scheduled'])->update($row + ['updated_at' => now()])) {
+            throw ValidationException::withMessages(['scheduled_at' => 'This booking cannot be scheduled now.']);
+        }
         $this->audit->record('puja.scheduled', null, ['booking' => $b->ref, 'supplier' => $s->ref], $staff);
         $this->notify($b, 'Your puja is scheduled', 'Your puja is scheduled for '.$at->format('d M Y, g:i A').' IST.'.($liveLink ? ' Join online: '.$liveLink : ''));
     }
@@ -132,12 +142,16 @@ class PujaBookings
         if (! $photos) {
             throw ValidationException::withMessages(['photos' => 'Upload at least one photo from the puja as proof.']);
         }
+        $this->refuseIfRefunded($b, 'photos');
         $paths = [];
         foreach (array_slice($photos, 0, 10) as $i => $f) {
             $paths[] = SafeImage::store($f, self::DISK, 'puja/'.$b->ref, 'photos');
         }
-        DB::table('puja_bookings')->where('id', $b->id)->update(['evidence' => json_encode(['photos' => $paths, 'video_url' => $videoUrl]),
-            'customer_note' => $note ?? $b->customer_note, 'status' => 'performed', 'updated_at' => now()]);
+        if (! DB::table('puja_bookings')->where('id', $b->id)->where('status', 'scheduled')->update(['evidence' => json_encode(['photos' => $paths, 'video_url' => $videoUrl]),
+            'customer_note' => $note ?? $b->customer_note, 'status' => 'performed', 'updated_at' => now()])) {
+            Storage::disk(self::DISK)->delete($paths);
+            throw ValidationException::withMessages(['photos' => 'This puja was already marked performed.']);
+        }
         $this->audit->record('puja.performed', null, ['booking' => $b->ref, 'photos' => count($paths)], $staff);
         $this->notify($b, 'Puja performed — photos added', 'Your puja was performed in your name. Photos'.($videoUrl ? ' and a video' : '').' are now in your account.');
     }
@@ -147,7 +161,10 @@ class PujaBookings
         if ($b->status !== 'performed') {
             throw ValidationException::withMessages(['status' => 'Mark the puja performed with proof first.']);
         }
-        DB::table('puja_bookings')->where('id', $b->id)->update(['status' => 'completed', 'completed_at' => now(), 'updated_at' => now()]);
+        $this->refuseIfRefunded($b, 'status');
+        if (! DB::table('puja_bookings')->where('id', $b->id)->where('status', 'performed')->update(['status' => 'completed', 'completed_at' => now(), 'updated_at' => now()])) {
+            throw ValidationException::withMessages(['status' => 'This puja was already completed.']);
+        }
         $this->audit->record('puja.completed', null, ['booking' => $b->ref], $staff);
         $this->notify($b, 'Your puja has been performed', 'Your puja has been performed. Photos are available in your account.');
         app(Reviews::class)->invite((int) $b->order_id);
@@ -158,9 +175,31 @@ class PujaBookings
         if (in_array($b->status, ['completed', 'cancelled'], true)) {
             throw ValidationException::withMessages(['reason' => 'Already closed.']);
         }
-        DB::table('puja_bookings')->where('id', $b->id)->update(['status' => 'cancelled', 'customer_note' => $reason, 'updated_at' => now()]);
+        if (! DB::table('puja_bookings')->where('id', $b->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'customer_note' => $reason, 'updated_at' => now()])) {
+            throw ValidationException::withMessages(['reason' => 'Already closed.']);
+        }
         $this->audit->record('puja.cancelled', null, ['booking' => $b->ref], $staff);
         $this->notify($b, 'Puja booking cancelled', 'Your puja booking was cancelled: '.$reason.' Any refund due is processed to your original payment method or wallet.');
+    }
+
+    /** Called when an order is fully refunded: an open puja booking for it is cancelled (no customer message; the refund notice covers it). */
+    public function cancelForOrder(int $orderId, ?User $by = null): bool
+    {
+        $b = DB::table('puja_bookings')->where('order_id', $orderId)->first();
+        if (! $b || ! DB::table('puja_bookings')->where('id', $b->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()])) {
+            return false;
+        }
+        $this->audit->record('puja.cancelled', null, ['booking' => $b->ref, 'reason' => 'order refunded'], $by, $by ? null : 'system');
+
+        return true;
+    }
+
+    /** Refuses to deliver a puja for an order that was fully refunded; staff cancel the booking instead. */
+    private function refuseIfRefunded(object $b, string $field): void
+    {
+        if ($b->order_id && DB::table('orders')->where('id', $b->order_id)->value('status') === 'refunded') {
+            throw ValidationException::withMessages([$field => 'This order was refunded; cancel the booking instead.']);
+        }
     }
 
     private function notify(object $b, string $subject, string $body): void

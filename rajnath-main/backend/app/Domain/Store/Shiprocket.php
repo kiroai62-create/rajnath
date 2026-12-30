@@ -66,8 +66,25 @@ class Shiprocket
         return $r->json() ?? [];
     }
 
-    /** Books the courier for a paid order awaiting dispatch. */
+    /**
+     * Books the courier for a paid order awaiting dispatch. Only one booking per order runs at a
+     * time (cache lock), and the shipment is re-read once the lock is held, so a double click or
+     * two staff members cannot create two paid Shiprocket shipments.
+     */
     public function book(object $order, User $by): object
+    {
+        $lock = Cache::lock('shiprocket:book:'.$order->id, 120);
+        if (! $lock->get()) {
+            throw ValidationException::withMessages(['courier' => 'This courier booking is already in progress. Wait a minute, then reload the page.']);
+        }
+        try {
+            return $this->bookLocked($order, $by);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function bookLocked(object $order, User $by): object
     {
         $s = DB::table('shipments')->where('order_id', $order->id)->first();
         if (! $s || $s->status !== 'awaiting_dispatch') {
@@ -75,6 +92,9 @@ class Shiprocket
         }
         $snap = json_decode($order->snapshot, true);
         $a = Store::address($s);
+        if (! isset($a['line1'], $a['city'], $a['pincode'], $a['state'], $a['phone'])) {
+            throw ValidationException::withMessages(['courier' => 'The delivery address is incomplete or was deleted at the customer\'s request.']);
+        }
         $p = DB::table('products')->find($snap['product']['id']);
         $qty = (int) $snap['quantity'];
         try {

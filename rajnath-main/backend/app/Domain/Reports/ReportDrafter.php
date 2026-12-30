@@ -39,7 +39,7 @@ class ReportDrafter
         }
         $title = (string) (DB::table('offerings as o')->join('offering_translations as t', 't.offering_id', '=', 'o.id')
             ->where('o.slug', $job->offering_slug)->where('t.locale', 'en')->value('t.title') ?: str_replace('-', ' ', $job->offering_slug));
-        $start = CarbonImmutable::now('Asia/Kolkata')->startOfDay();
+        $start = self::periodStart($job);
         $days = (int) ($job->period_days ?: 0);
         $period = $days > 0 ? 'The predictions must cover exactly '.$start->format('d M Y').' to '.$start->addDays($days)->format('d M Y')." ($days days)." : 'Give timing for the next 12 months where needed.';
         $sky = $days > 0 ? rescue(fn () => app(RashifalWriter::class)->sky($start, $start->addDays(min($days, 730))), '', false) : '';
@@ -54,6 +54,12 @@ class ReportDrafter
         $this->audit->record('report.ai_section_rewritten', null, ['job' => $job->ref, 'section' => $key, 'written_by' => $this->writtenBy()], null, 'system');
 
         return $got[$key];
+    }
+
+    /** First day of the period the report covers: the day the details were submitted (stored), else today (India time). */
+    private static function periodStart(object $job): CarbonImmutable
+    {
+        return ! empty($job->period_from) ? CarbonImmutable::parse($job->period_from, 'Asia/Kolkata')->startOfDay() : CarbonImmutable::now('Asia/Kolkata')->startOfDay();
     }
 
     /** AI is on and drafting is not switched off (Admin › AI assistant). */
@@ -113,7 +119,7 @@ class ReportDrafter
         $chart = json_decode($job->chart, true) ?: [];
         $subjects = json_decode((string) $job->subjects, true) ?: [];
         $lang = $job->language === 'hi' ? 'Hindi (Devanagari script, simple everyday words)' : 'English (simple, warm, Indian English)';
-        $start = CarbonImmutable::now('Asia/Kolkata')->startOfDay();
+        $start = self::periodStart($job);
         $days = (int) ($job->period_days ?: 0);
         $period = $days > 0 ? 'The predictions must cover exactly the period '.$start->format('d M Y').' to '.$start->addDays($days)->format('d M Y')." ($days days). Divide timed sections by month (or by quarter for periods longer than 18 months) inside that period only." : 'Give timing for the next 12 months where a section needs timing.';
         $sky = $days > 0 ? rescue(fn () => app(RashifalWriter::class)->sky($start, $start->addDays(min($days, 730))), '', false) : '';

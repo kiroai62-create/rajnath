@@ -44,7 +44,15 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinute(5)->by('ip:'.$r->ip()),
             Limit::perMinute(5)->by('email:'.strtolower((string) $r->input('email'))),
         ]);
-        RateLimiter::for('staff-mfa', fn (Request $r) => Limit::perMinute(6)->by('sess:'.$r->session()->getId()));
+        // Code checks are counted per person (pending sign-in, signed-in user, or invitation), so a new
+        // password sign-in does not start a fresh bucket; the daily cap stops slow guessing.
+        RateLimiter::for('staff-mfa', function (Request $r) {
+            $who = $r->session()->get('staff_pending')['id'] ?? $r->user()?->id;
+            $key = $who ? 'mfa-user:'.$who : ($r->route('token') ? 'mfa-invite:'.hash('sha256', (string) $r->route('token')) : 'mfa-ip:'.$r->ip());
+
+            return [Limit::perMinute(6)->by($key), Limit::perDay(50)->by('day:'.$key)];
+        });
+        RateLimiter::for('staff-account', fn (Request $r) => Limit::perMinute(5)->by('acct:'.($r->user()?->id ?: $r->ip())));
         // OTP endpoints: per IP and per identifier; the OTP service adds per-destination hourly caps.
         RateLimiter::for('otp', fn (Request $r) => [
             Limit::perMinute(10)->by('otp-ip:'.$r->ip()),
@@ -63,6 +71,13 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('admin-ai', fn (Request $r) => Limit::perMinute(12)->by('u:'.$r->user()?->id));
         RateLimiter::for('provider-test', fn (Request $r) => Limit::perMinute(5)->by('u:'.$r->user()?->id));
 
+        // Brand and contact details saved in Admin › Business settings replace the config defaults everywhere
+        // (emails, SMS, WhatsApp, meeting titles, PDFs, payments). Queue workers pick up changes when they restart (hourly).
+        $this->app->booted(fn () => rescue(function () {
+            $saved = array_intersect_key(app(SettingsRepository::class)->all(), (array) config('brand'));
+            config(['brand' => array_merge((array) config('brand'), array_filter($saved, fn ($v) => is_string($v) && trim($v) !== ''))]);
+        }, null, false));
+
         // Apply SMTP settings saved in admin (falls back to .env MAIL_* when none are saved).
         $this->app->booted(fn () => rescue(fn () => app(MailConfigurator::class)->apply(), null, false));
 
@@ -70,7 +85,8 @@ class AppServiceProvider extends ServiceProvider
 
         View::composer('*', function ($view) {
             static $brand;
-            $brand ??= rescue(fn () => app(SettingsRepository::class)->all(), [], false);
+            // Public, non-secret settings only (brand, contact, social, site…): views never get decrypted keys.
+            $brand ??= rescue(fn () => array_intersect_key(app(SettingsRepository::class)->all(), array_flip(app(SettingsRepository::class)->publicKeys())), [], false);
             $view->with('site', fn (string $k, $d = null) => $brand[$k] ?? (config('brand')[$k] ?? $d));
         });
     }

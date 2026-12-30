@@ -94,11 +94,11 @@ class AnalyticsController extends Controller
         $f = $request->validate(['signed_in' => ['nullable', 'boolean'], 'country' => ['nullable', 'string', 'size:2'], 'device' => ['nullable', 'in:mobile,tablet,desktop'],
             'source' => ['nullable', 'string', 'max:60'], 'visitor' => ['nullable', 'string', 'max:40']]);
 
-        return view('admin.analytics.visits', ['r' => $r, 'f' => $f, 'rows' => $r->sessions($f)]);
+        return view('admin.analytics.visits', ['r' => $r, 'f' => $f, 'rows' => $r->sessions($f, withNames: $request->user()->can('customers.view'))]);
     }
 
-    /** One visit, step by step: pages, clicks, time and scroll on each page, tools used. */
-    public function visit(string $session): View
+    /** One visit, step by step: pages, clicks, time and scroll on each page, tools used. Who it was needs customers.view. */
+    public function visit(Request $request, string $session): View
     {
         $this->authorize('analytics.view');
         $events = DB::table('analytics_events')->where('session', $session)->orderBy('id')->limit(1000)->get();
@@ -108,7 +108,12 @@ class AnalyticsController extends Controller
         $runs = DB::table('tool_runs')->where('visitor', $first->visitor)
             ->whereBetween('created_at', [CarbonImmutable::parse($first->occurred_at)->subMinute(), CarbonImmutable::parse($events->last()->occurred_at)->addMinutes(5)])->get();
 
-        return view('admin.analytics.visit', ['events' => $events, 'first' => $first, 'person' => $user ? DB::table('users')->find($user) : null, 'runs' => $runs,
+        $person = $user && $request->user()->can('customers.view') ? DB::table('users')->select('id', 'name')->find($user) : null;
+        if ($person) {
+            $this->audit->record('analytics.visit_viewed', null, ['user' => $person->id, 'session' => $session]);
+        }
+
+        return view('admin.analytics.visit', ['events' => $events, 'first' => $first, 'person' => $person, 'signedIn' => (bool) $user, 'runs' => $runs,
             'otherVisits' => DB::table('analytics_events')->where('visitor', $first->visitor)->where('type', 'pageview')->distinct()->count('session')]);
     }
 
@@ -166,7 +171,7 @@ class AnalyticsController extends Controller
             'countries' => $r->top(clone $runs, 'country'),
             'pdfOff' => collect(array_keys(Tools::TOOLS))->filter(fn ($s) => ! $pdf->template($s)['enabled'])->values()->all(),
             'pages' => $r->top($r->events('pageview')->whereIn('route', array_keys(self::FREE_PAGES)), 'route', 20),
-            'engagement' => $r->freeToolEngagement(), 'freeTotals' => $r->freeToolTotals(), 'freeVisits' => $r->freeToolSessions(),
+            'engagement' => $r->freeToolEngagement(), 'freeTotals' => $r->freeToolTotals(), 'freeVisits' => $r->freeToolSessions(withNames: $request->user()->can('customers.view')),
             'runTimes' => $history ? collect($history->items())->mapWithKeys(fn ($run) => [$run->id => Reports::timeOnToolPage($run->visitor, $run->tool, CarbonImmutable::parse($run->created_at))])->all() : [],
         ]);
     }
@@ -253,10 +258,13 @@ class AnalyticsController extends Controller
             'enabled' => ['nullable', 'boolean'], 'respect_dnt' => ['nullable', 'boolean'], 'tool_history' => ['nullable', 'boolean'],
             'retention_days' => ['required', 'integer', 'min:30', 'max:3650'],
         ]);
-        foreach (['enabled', 'respect_dnt', 'tool_history'] as $k) {
-            $this->settings->set('analytics.'.$k, (bool) ($d[$k] ?? false), false, 'analytics');
+        $before = $after = [];
+        foreach (['enabled' => true, 'respect_dnt' => true, 'tool_history' => true, 'retention_days' => 395] as $k => $default) {
+            $before[$k] = $this->settings->get('analytics.'.$k, $default);
+            $after[$k] = $k === 'retention_days' ? (int) $d[$k] : (bool) ($d[$k] ?? false);
+            $this->settings->set('analytics.'.$k, $after[$k], false, 'analytics');
         }
-        $this->settings->set('analytics.retention_days', (int) $d['retention_days'], false, 'analytics');
+        $this->audit->record('analytics.settings_changed', null, ['before' => $before, 'after' => $after]);
 
         return back()->with('status', 'Analytics settings saved.');
     }

@@ -1,7 +1,7 @@
 <x-layouts.admin title="Languages">
     <p class="max-w-3xl text-sm text-ink-600">
         Visitors pick a language from the globe button at the top of every page; English is the default. Text that is not translated yet is
-        translated by AI with the key saved in <a href="{{ route('admin.assistant.edit') }}">AI assistant</a>, then kept here so you can correct any line.
+        translated by AI with the key saved in <a href="{{ route('admin.assistant.edit') }}">AI control centre</a>, then kept here so you can correct any line.
         A line you edit yourself is never changed by AI.
     </p>
 

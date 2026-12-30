@@ -15,7 +15,8 @@
                 Find the ID in Google Analytics › Admin › Data streams › your website: it starts with <strong>G-</strong>.</p>
             <div class="grid gap-4 md:grid-cols-2">
                 <x-field name="google_ga_id" label="Measurement ID" :value="$v['google.ga_id'] ?? ''" placeholder="G-ABC123XYZ" />
-                <x-field name="google_analytics_url" label="Link to your Google Analytics report (optional)" :value="$v['google.analytics_url'] ?? ''" placeholder="https://analytics.google.com/…" hint="Shown as a button in Admin › Website visitors." />
+                <x-field name="google_analytics_url" label="Link to your Google Analytics report (optional)" :value="$v['google.analytics_url'] ?? ''" placeholder="https://analytics.google.com/…" :hint="($v['google.analytics_url'] ?? null) ? 'Saved. Open it from the button below.' : 'Saved here so you can open it from this page.'" />
+                @if ($v['google.analytics_url'] ?? null)<p><a href="{{ $v['google.analytics_url'] }}" class="btn-outline" target="_blank" rel="noopener noreferrer">Open Google Analytics</a></p>@endif
             </div>
         </section>
 
@@ -25,7 +26,8 @@
                 Also submit the sitemap there: <code class="break-all">{{ url('/sitemap.xml') }}</code></p>
             <div class="grid gap-4 md:grid-cols-2">
                 <x-field name="seo_google_verification" label="Verification code or meta tag" :value="$v['seo.google_verification'] ?? ''" placeholder="Paste the meta tag or the code" :hint="($v['seo.google_verification'] ?? null) ? 'Saved. The tag is on every page of the website.' : null" />
-                <x-field name="google_search_console_url" label="Link to your Search Console property (optional)" :value="$v['google.search_console_url'] ?? ''" placeholder="https://search.google.com/…" hint="Shown as a button in Admin › Website visitors." />
+                <x-field name="google_search_console_url" label="Link to your Search Console property (optional)" :value="$v['google.search_console_url'] ?? ''" placeholder="https://search.google.com/…" :hint="($v['google.search_console_url'] ?? null) ? 'Saved. Open it from the button below.' : 'Saved here so you can open it from this page.'" />
+                @if ($v['google.search_console_url'] ?? null)<p><a href="{{ $v['google.search_console_url'] }}" class="btn-outline" target="_blank" rel="noopener noreferrer">Open Search Console</a></p>@endif
             </div>
         </section>
 
