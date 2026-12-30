@@ -76,9 +76,28 @@ void main() {
     expect(state.user!['name'], 'Asha');
   });
 
-  testWidgets('shell renders with brand theme and bottom navigation', (tester) async {
+  /// No guest mode: the shell is only shown to a signed-in customer.
+  Future<AppState> signedIn(WidgetTester tester) async {
+    final s = FakeStorage()..data['arj_token'] = 't';
+    final state = AppState(fakeApi({'GET /me': {'data': {'name': 'Asha Devi'}}, 'GET /notifications': {'data': [], 'unread': 0}}, s));
+    await tester.runAsync(state.bootstrap); // GET /me goes through Dio, which needs real async
+    return state;
+  }
+
+  testWidgets('signed out, the app opens on the OTP sign-in (no guest mode)', (tester) async {
     final state = AppState(fakeApi({}, FakeStorage()));
     await state.bootstrap();
+    await tester.pumpWidget(ArjApp(state: state));
+    await tester.pump();
+    expect(find.byType(HomeShell), findsNothing);
+    expect(find.text('Welcome! Verify your mobile number once to use the app.'), findsOneWidget);
+    await tester.pumpAndSettle(); // let GET /auth/options finish
+  });
+
+  testWidgets('shell renders with brand theme and bottom navigation', (tester) async {
+    tester.view.physicalSize = const Size(1200, 9000);
+    addTearDown(tester.view.reset);
+    final state = await signedIn(tester);
     await tester.pumpWidget(ArjApp(state: state));
     await tester.pump();
     expect(find.text('Astro Rajnath Jha'), findsOneWidget);
@@ -87,16 +106,20 @@ void main() {
     expect(Theme.of(ctx).scaffoldBackgroundColor, ArjColors.ivory50);
     await tester.tap(find.text('Account'));
     await tester.pumpAndSettle();
-    expect(find.text('Sign in or create account'), findsOneWidget);
+    expect(find.text('Namaste, Asha Devi'), findsOneWidget);
+    expect(find.text('Sign out'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 31)); // AppAnalytics flushes every 30 s
   });
 
   testWidgets('services tab shows offline error with retry', (tester) async {
-    final state = AppState(fakeApi({}, FakeStorage()));
-    await state.bootstrap();
+    final state = await signedIn(tester);
     await tester.pumpWidget(ArjApp(state: state));
     await tester.tap(find.text('Services'));
     await tester.pumpAndSettle();
     expect(find.textContaining('No internet connection'), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 31)); // AppAnalytics flushes every 30 s
   });
 }

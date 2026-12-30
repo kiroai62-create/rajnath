@@ -1,43 +1,113 @@
 # VPS stack. First install: deploy/install.sh (see docs/ops/vps-deployment.md). Updates: deploy/deploy.sh
 # deploy/.env is a link to .env.production so ${DOMAIN} etc. below are filled from it.
 # Caddy obtains and renews TLS certificates automatically for $DOMAIN.
+#
+# Networks: "edge" (internet access) holds Caddy, the WhatsApp service and the PHP containers; "data" (no
+# internet) holds MariaDB and Redis with the PHP containers only. PHP-FPM listens on a unix socket shared
+# with Caddy, not on a port, so the WhatsApp service can reach neither FastCGI, Redis nor MariaDB.
+#
+# Memory caps are sized for a 4 GB t3.medium. They are upper limits, not reservations: a container that
+# goes over its cap is restarted on its own instead of the kernel killing MariaDB.
 name: arj
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }   # at most 100 MB of logs per container
 
 x-app: &app
   build: { context: .., dockerfile: deploy/Dockerfile }
   image: arj-app:latest
   env_file: .env.production
+  environment:
+    # The PHP containers never need the database root password (or the LiveKit secret, which is entered in the admin).
+    MARIADB_ROOT_PASSWORD: ""
+    MARIADB_PASSWORD: ""
+    LIVEKIT_API_SECRET: ""
   restart: unless-stopped
   depends_on:
     db: { condition: service_healthy }
-    redis: { condition: service_started }
+    redis: { condition: service_healthy }
   volumes:
     - storage:/var/www/backend/storage
     - uploads:/var/www/backend/public/uploads   # product and astrologer photos survive rebuilds
+  networks: [edge, data]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging: *logging
 
 services:
   app:
     <<: *app
+    volumes:
+      - storage:/var/www/backend/storage
+      - uploads:/var/www/backend/public/uploads
+      - fpm_sock:/run/php                          # PHP-FPM socket, shared with Caddy only
+    mem_limit: 1536m                               # 12 FPM workers + at most 2 Chromium PDF prints
+    cpus: 1.5
+    pids_limit: 512
+    stop_grace_period: 140s                        # FPM finishes running requests (request_terminate_timeout 130 s)
     healthcheck:
-      test: ["CMD-SHELL", "php -r 'exit(@fsockopen(\"127.0.0.1\", 9000) ? 0 : 1);'"]
+      # FPM answers /ping itself; this fails when the pool is stuck or not listening
+      test: ["CMD-SHELL", "SCRIPT_NAME=/ping SCRIPT_FILENAME=/ping REQUEST_METHOD=GET cgi-fcgi -bind -connect /run/php/php-fpm.sock | grep -q pong"]
       interval: 30s
+      timeout: 10s
       retries: 3
+      start_period: 60s
 
-  # queue and scheduler reuse the image built for app (building it three times at once fails on small servers)
+  # queue workers and scheduler reuse the image built for app (building it three times at once fails on small servers)
+  # Default queue: notifications, WhatsApp, translations, and also broadcasts and site scans (job timeout 1800 s,
+  # which wins over --timeout). --timeout stays below retry_after (1900 s in config/queue.php) so no job runs twice.
   queue:
     <<: *app
     build: !reset null
     pull_policy: never
-    command: ["php", "artisan", "queue:work", "--tries=3", "--backoff=10,60,300", "--max-time=3600"]
+    command: ["php", "artisan", "queue:work", "--queue=default", "--tries=3", "--backoff=10,60,300", "--timeout=1800", "--max-time=3600"]
+    stop_grace_period: 31m                         # a deploy lets the running job finish (up to 1800 s) instead of killing it
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "php", "/usr/local/bin/arj-healthcheck.php", "queue"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 5m
+
+  # "ai" queue: long AI report and palm drafts (up to 1500 s each), so they never hold up sign-in codes and messages.
+  queue-ai:
+    <<: *app
+    build: !reset null
+    pull_policy: never
+    command: ["php", "artisan", "queue:work", "--queue=ai", "--tries=3", "--backoff=10,60,300", "--timeout=1500", "--max-time=3600"]
+    stop_grace_period: 26m                         # longest AI job (1500 s) plus a margin
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "php", "/usr/local/bin/arj-healthcheck.php", "deps"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
 
   scheduler:
     <<: *app
     build: !reset null
     pull_policy: never
     command: ["php", "artisan", "schedule:work"]
+    stop_grace_period: 2m
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "php", "/usr/local/bin/arj-healthcheck.php", "scheduler"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 5m
 
   web:
-    image: caddy:2-alpine
+    image: caddy:2.11-alpine
     restart: unless-stopped
     ports: ["80:80", "443:443"]
     environment:
@@ -47,27 +117,44 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - public:/srv/public:ro
       - uploads:/srv/public/uploads:ro
+      - fpm_sock:/run/php
       - caddy_data:/data
       - caddy_config:/config
     depends_on: [app]
     extra_hosts: ["host.docker.internal:host-gateway"]   # reaches LiveKit on the host network
     networks:
-      default:
+      edge:
         # The WhatsApp service calls https://<domain>/webhooks/… and reaches this container directly.
         aliases: ["${DOMAIN}"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]                    # ports 80 and 443
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
 
   # In-app audio/video calls. Host networking so WebRTC media (UDP 7882, TCP 7881) is reachable
   # directly; signalling (7880) is proxied by Caddy at rtc.<domain>. Open 7881/tcp and 7882/udp.
+  # LIVEKIT_BIND (optional, e.g. the docker0 address 172.17.0.1) limits where it listens; see livekit.yaml.
   livekit:
     image: livekit/livekit-server:${LIVEKIT_VERSION:-v1.13.11}
     profiles: ["calls"]
     restart: unless-stopped
     network_mode: host
-    command: ["--config", "/etc/livekit.yaml"]
+    command: ["--config", "/etc/livekit.yaml", "--bind", "${LIVEKIT_BIND:-0.0.0.0}"]
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
     volumes:
       - ./livekit.yaml:/etc/livekit.yaml:ro
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    logging: *logging
 
   # WhatsApp Web (QR code) connection for Admin › WhatsApp automation. Internal only (no ports);
   # it gets just the shared secret and the webhook address, not the rest of .env.production.
@@ -78,35 +165,74 @@ services:
     environment:
       SIDECAR_SECRET: ${WA_SIDECAR_SECRET:?run deploy/deploy.sh to create WA_SIDECAR_SECRET}
       WEBHOOK_URL: https://${DOMAIN}/webhooks/whatsapp/web
+      WEBHOOK_CONCURRENCY: ${WA_WEBHOOK_CONCURRENCY:-3}   # chats answered by the website at the same time
       LOG_LEVEL: warn
     volumes:
       - wa_auth:/data      # the linked WhatsApp session survives restarts and rebuilds
     read_only: true
     tmpfs: ["/tmp"]
     security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [edge]       # never on "data": no route to Redis or MariaDB
     depends_on: [web]
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/status',{headers:{'X-Sidecar-Secret':process.env.SIDECAR_SECRET}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *logging
 
   db:
     image: mariadb:11.4
     restart: unless-stopped
-    env_file: .env.production
+    # Only the MARIADB_* values (not APP_KEY or other secrets from .env.production).
     environment:
       MARIADB_DATABASE: ${DB_DATABASE:-arj}
       MARIADB_USER: ${DB_USERNAME:-arj}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?set MARIADB_PASSWORD in deploy/.env.production}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?set MARIADB_ROOT_PASSWORD in deploy/.env.production}
       MARIADB_AUTO_UPGRADE: "1"
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--default-time-zone=+00:00", "--transaction-isolation=READ-COMMITTED"]
     volumes:
       - db:/var/lib/mysql
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    oom_score_adj: -500    # if the server itself runs out of memory, MariaDB is the last to be killed
+    pids_limit: 256
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       retries: 10
+    logging: *logging
 
+  # Password protected; 256 MB cap. volatile-lru evicts only keys with an expiry (cache entries, sessions),
+  # never queued jobs or the heartbeats. The password is written to a file in /tmp so it is not on the command line.
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    user: redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?run deploy/deploy.sh to create REDIS_PASSWORD}
+    command: ["sh", "-c", "umask 077 && printf 'requirepass %s\\n' \"$$REDIS_PASSWORD\" > /tmp/redis.conf && exec redis-server /tmp/redis.conf --appendonly yes --maxmemory 256mb --maxmemory-policy volatile-lru"]
     volumes: [redis:/data]
+    read_only: true
+    tmpfs: ["/tmp"]
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 384m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
 
   # Copies built public assets into a volume Caddy can serve directly.
   public-sync:
@@ -117,5 +243,11 @@ services:
     command: ["sh", "-c", "cp -a /var/www/backend/public/. /srv/public/"]
     volumes:
       - public:/srv/public
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]   # cp -a as root keeps file owners and modes
+    networks: [data]       # needs no internet
 
-volumes: { db: {}, redis: {}, storage: {}, uploads: {}, public: {}, caddy_data: {}, caddy_config: {}, wa_auth: {} }
+networks:
+  edge: {}
+  data: { internal: true }
+
+volumes: { db: {}, redis: {}, storage: {}, uploads: {}, public: {}, caddy_data: {}, caddy_config: {}, wa_auth: {}, fpm_sock: {} }

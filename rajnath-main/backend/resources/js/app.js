@@ -247,11 +247,24 @@ document.addEventListener('submit', (e) => {
 });
 window.addEventListener('pageshow', () => document.querySelectorAll('form[data-sending]').forEach((f) => { delete f.dataset.sending; }));
 
-// Reloads the page after data-seconds (an AI draft is being written in the background).
+// Reloads the page after data-seconds (an AI draft is being written in the background). Once anything was typed
+// or changed in a form on the page, it never reloads (that would throw the unsaved text away); it says so instead.
 Alpine.data('autoRefresh', () => ({
+    dirty: false,
     init() {
         const s = Math.max(5, Number(this.$el.dataset.seconds || 15));
-        setTimeout(() => { if (!document.querySelector('textarea:focus, input:focus')) { window.location.reload(); } }, s * 1000);
+        const mark = (e) => { if (e.target && e.target.closest && e.target.closest('form')) { this.dirty = true; } };
+        document.addEventListener('input', mark, true);
+        document.addEventListener('change', mark, true);
+        const tick = () => {
+            if (this.dirty) {
+                this.$el.textContent = 'You have unsaved changes, so this page is no longer refreshed by itself. Save your text, then reload the page to see the AI draft.';
+                return;
+            }
+            if (document.querySelector('textarea:focus, input:focus, select:focus')) { setTimeout(tick, s * 1000); return; }
+            window.location.reload();
+        };
+        setTimeout(tick, s * 1000);
     },
 }));
 

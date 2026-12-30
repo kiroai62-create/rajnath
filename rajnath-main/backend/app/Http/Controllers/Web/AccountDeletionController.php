@@ -8,7 +8,6 @@ use App\Domain\Identity\Otp\OtpService;
 use App\Domain\Notify\StaffAlerts;
 use App\Domain\Privacy\PrivacyService;
 use App\Http\Controllers\Controller;
-use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -66,7 +65,8 @@ class AccountDeletionController extends Controller
             return back()->withErrors(['code' => $e->getMessage()]);
         }
         $request->session()->forget('delete_ref');
-        $user = User::where($c['channel'] === 'email' ? 'email' : 'phone_e164', $c['destination'])->first();
+        // Only an account that verified this contact is deleted (an unverified copy typed elsewhere never counts).
+        $user = app(CustomerAuth::class)->findByContact($c['channel'], $c['destination']);
         if (! $user || $user->isStaff() || $user->status === 'anonymized') {
             return redirect()->route('account-deletion.show')->with('status', __('There is no customer account with this email or mobile number, so there is nothing to delete.'));
         }

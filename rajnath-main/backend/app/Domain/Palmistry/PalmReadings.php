@@ -5,7 +5,6 @@ namespace App\Domain\Palmistry;
 use App\Domain\Notify\Notifier;
 use App\Domain\Notify\StaffAlerts;
 use App\Domain\Reviews\Reviews;
-use App\Jobs\DraftPalmWithAi;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use App\Support\Settings\SettingsRepository;
@@ -74,7 +73,7 @@ class PalmReadings
         if ($ready) {
             app(StaffAlerts::class)->send('reports.fulfil', 'Palm photos to read', 'A paid palm reading with photos arrived ('.$ref.').', route('admin.palm.show', $ref));
             if (app(PalmDrafter::class)->available() && ($id = DB::table('palm_readings')->where('ref', $ref)->value('id'))) {
-                DraftPalmWithAi::dispatch((int) $id)->afterCommit();
+                PalmDrafter::queue((int) $id);
             }
         }
     }
@@ -104,7 +103,7 @@ class PalmReadings
         app(StaffAlerts::class)->send('reports.fulfil', 'Palm photos to read', $u->name.' uploaded palm photos for reading '.$r->ref.'.', route('admin.palm.show', $r->ref));
         DB::table('palm_readings')->where('id', $r->id)->update(['ai_drafted_at' => null, 'ai_error' => null]);
         if (app(PalmDrafter::class)->available()) {
-            DraftPalmWithAi::dispatch((int) $r->id)->afterCommit();
+            PalmDrafter::queue((int) $r->id);
         }
     }
 
@@ -143,6 +142,7 @@ class PalmReadings
         $n = DB::table('palm_readings')->where('id', $r->id)->whereIn('status', ['submitted', 'in_review'])->update([
             'report' => json_encode($clean, JSON_UNESCAPED_UNICODE), 'status' => $complete ? 'completed' : 'in_review',
             'assigned_to' => $r->assigned_to ?? $staff->id, 'completed_at' => $complete ? now() : null, 'updated_at' => now(),
+            'content_version' => DB::raw('content_version + 1'), 'ai_suggestion' => null,
         ]);
         // MySQL counts only changed rows: an identical draft saved twice in one second is not a conflict.
         if (! $n && ($complete || DB::table('palm_readings')->where('id', $r->id)->value('status') !== 'in_review')) {

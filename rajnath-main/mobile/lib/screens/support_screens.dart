@@ -143,7 +143,7 @@ class _NewTicketScreenState extends State<NewTicketScreen> {
       showSnack(context, 'Thank you. Our team will reply here.');
       await Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => TicketScreen(state: widget.state, ref: '${r['ref']}')));
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -246,7 +246,7 @@ class _TicketScreenState extends State<TicketScreen> {
         child: t == null
             ? (_error != null
                 ? ErrorPanel(message: _error is ApiException ? '$_error' : 'Something went wrong.', offline: _error is ApiException && (_error as ApiException).isOffline, onRetry: _load)
-                : const Center(child: CircularProgressIndicator(semanticsLabel: 'Loading')))
+                : Center(child: CircularProgressIndicator(semanticsLabel: tr('Loading'))))
             : Column(children: [
                 Expanded(
                   child: ListView(padding: const EdgeInsets.all(16), children: [

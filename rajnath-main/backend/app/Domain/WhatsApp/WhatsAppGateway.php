@@ -54,7 +54,10 @@ class WhatsAppGateway
                     ? $api->sendTemplate($e164, $template, (string) $this->cfg->get('whatsapp.cloud.template_language', 'en'), $text)
                     : $api->sendText($e164, $text);
             } else {
-                $id = app(WebSidecar::class)->sendText($e164, $text, $delayMs, $contact->wa_jid ?: null);
+                // The hidden-number chat id is used only when WhatsApp proved it belongs to this number (or there is no
+                // number): an unproven chat never receives messages meant for the number.
+                $jid = $contact->wa_jid && (! empty($contact->phone_verified) || ! $e164) ? (string) $contact->wa_jid : null;
+                $id = app(WebSidecar::class)->sendText($e164, $text, $delayMs, $jid);
             }
             $this->inbox->recordOutbound($mode, $contact, $id ?: null, $text, $author);
             $this->log->record('whatsapp', $mode, $purpose, $e164 ?? (string) $contact->wa_jid, true, $id ?: null, null, $started);

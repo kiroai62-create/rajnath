@@ -33,10 +33,24 @@ class WhatsAppConfig
         return isset(self::MODES[$m]) ? $m : 'off';
     }
 
-    /** Phone number ID, access token and App secret are all set (without the secret incoming messages are rejected). */
+    /** Phone number ID and access token are set: messages can be sent (the App secret is only needed for incoming ones). */
     public function cloudConfigured(): bool
     {
-        return (bool) ($this->settings->get('whatsapp.cloud.phone_number_id') && $this->settings->get('whatsapp.cloud.token') && $this->settings->get('whatsapp.cloud.app_secret'));
+        return (bool) ($this->settings->get('whatsapp.cloud.phone_number_id') && $this->settings->get('whatsapp.cloud.token'));
+    }
+
+    /** The App secret is set too, so incoming Cloud API messages can be verified (without it they are all rejected). */
+    public function cloudInboundReady(): bool
+    {
+        return $this->cloudConfigured() && (bool) $this->settings->get('whatsapp.cloud.app_secret');
+    }
+
+    /** Warning for the WhatsApp settings and health pages, or null when nothing is missing. */
+    public function inboundWarning(): ?string
+    {
+        return $this->mode() === 'cloud' && $this->cloudConfigured() && ! $this->cloudInboundReady()
+            ? 'The App secret is not saved: messages are sent, but every incoming WhatsApp message is rejected (the bot cannot answer). Add it in Admin › WhatsApp automation.'
+            : null;
     }
 
     public function sidecarConfigured(): bool

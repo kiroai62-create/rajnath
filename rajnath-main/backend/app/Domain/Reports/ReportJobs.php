@@ -8,7 +8,6 @@ use App\Domain\Notify\Notifier;
 use App\Domain\Notify\StaffAlerts;
 use App\Domain\Payments\PaymentPlan;
 use App\Domain\Reviews\Reviews;
-use App\Jobs\DraftReportWithAi;
 use App\Models\BirthProfile;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
@@ -195,13 +194,17 @@ class ReportJobs
         app(Notifier::class)->send($u, 'report', 'Report details received', 'Thank you. Your report is being prepared and we will notify you when it is ready.', $job->ref, route('account.reports.show', $job->ref));
         if (app(ReportDrafter::class)->available()) {
             // The AI writes the first draft right away; the team is alerted when it is ready to review.
-            DraftReportWithAi::dispatch((int) $job->id)->afterCommit();
+            ReportDrafter::queue((int) $job->id);
         } else {
             app(StaffAlerts::class)->send('reports.fulfil', 'Report to prepare', $u->name.' submitted details for report '.$job->ref.' ('.$job->offering_slug.'). AI is off, so please write it by hand.', route('admin.ops.report', $job->ref));
         }
     }
 
-    public function save(object $job, array $sections, bool $complete, User $staff): void
+    /**
+     * Saves the staff text (and with $complete approves it). An AI-drafted report is not approved while a section is
+     * empty unless $allowEmpty (staff ticked "send with empty sections").
+     */
+    public function save(object $job, array $sections, bool $complete, User $staff, bool $allowEmpty = false): void
     {
         if ($job->status !== 'in_preparation') {
             throw ValidationException::withMessages(['sections' => 'This report is not open for writing.']);
@@ -214,12 +217,18 @@ class ReportJobs
         if ($complete && count(array_filter(array_diff_key($clean, [self::NOTE => 1]), fn ($t) => mb_strlen($t) >= 40)) < min(2, count($defs) - 1)) {
             throw ValidationException::withMessages(['sections' => 'Write at least two sections (40+ characters each) before publishing.']);
         }
+        $empty = array_keys(array_filter(array_diff_key($clean, [self::NOTE => 1]), fn ($t) => $t === ''));
+        if ($complete && ! $allowEmpty && $empty && ! empty($job->ai_drafted_at)) {
+            throw ValidationException::withMessages(['sections' => 'These sections are still empty: '.implode(', ', array_map(fn ($k) => $defs[$k], $empty))
+                .'. Write them (or rewrite them with AI), or tick “Send with empty sections”.']);
+        }
         $order = DB::table('orders')->find($job->order_id);
         if ($complete && $order && $order->status === 'refunded') {
             throw ValidationException::withMessages(['sections' => 'This order was refunded; cancel the report instead.']);
         }
         $n = DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update(['sections' => json_encode($clean, JSON_UNESCAPED_UNICODE), 'assigned_to' => $job->assigned_to ?? $staff->id,
-            'status' => $complete ? 'completed' : 'in_preparation', 'completed_at' => $complete ? now() : null, 'updated_at' => now()]
+            'status' => $complete ? 'completed' : 'in_preparation', 'completed_at' => $complete ? now() : null, 'updated_at' => now(),
+            'content_version' => DB::raw('content_version + 1'), 'ai_suggestion' => null]
             + ($complete ? ['approved_by' => $staff->id, 'approved_at' => now()] : []));
         // MySQL counts only changed rows: an identical draft saved twice in one second is not a conflict.
         if (! $n && ($complete || DB::table('report_jobs')->where('id', $job->id)->value('status') !== 'in_preparation')) {

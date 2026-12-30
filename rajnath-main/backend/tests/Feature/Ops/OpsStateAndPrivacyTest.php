@@ -304,12 +304,20 @@ class OpsStateAndPrivacyTest extends TestCase
 
     // ------------------------------------------------------------------ privacy
 
-    public function test_abandoned_or_refunded_work_does_not_block_deletion(): void
+    public function test_refunded_work_does_not_block_deletion_but_paid_work_waiting_for_the_customer_does(): void
     {
         $u = $this->customer();
         $waiting = $this->reportJob($u, 'awaiting_details');
-        $this->palmReading($u, 'awaiting_photos');
+        $palm = $this->palmReading($u, 'awaiting_photos');
         $refunded = $this->reportJob($u, 'in_preparation', 'refunded');
+        // Paid work still waiting for birth details or palm photos would be lost without a refund: it blocks.
+        $this->assertSame([
+            'A report you paid for is waiting for your birth details. Send them, or ask support to cancel and refund it, before deleting your account.',
+            'A palm reading you paid for is waiting for your palm photos. Upload them, or ask support to cancel and refund it, before deleting your account.',
+        ], app(PrivacyService::class)->blockers($u));
+        $this->assertSame('blocked', app(PrivacyService::class)->delete($u)->status);
+        $this->assertSame('awaiting_details', DB::table('report_jobs')->find($waiting->id)->status);
+        DB::table('orders')->whereIn('id', [$waiting->order_id, $palm->order_id])->update(['status' => 'refunded']);
         $this->assertSame([], app(PrivacyService::class)->blockers($u));
 
         $busy = $this->reportJob($u);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show MultipartFile;
 import 'package:flutter/material.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:uuid/uuid.dart';
@@ -28,6 +29,18 @@ class PurchaseAttempt {
     _fingerprint = null;
     _key = _uuid.v4();
   }
+}
+
+/// Stable text for the values of a purchase form, for [PurchaseAttempt.keyFor]: any changed detail (birth
+/// profile, question, address, names) gives a new idempotency key, so the server creates a new order instead of
+/// returning the earlier one with the old details. Files count by name and size.
+String fieldsFingerprint(Map<String, dynamic>? fields) {
+  if (fields == null) return '';
+  final keys = fields.keys.toList()..sort();
+  return keys.map((k) {
+    final v = fields[k];
+    return '$k=${v is MultipartFile ? 'file:${v.filename}:${v.length}' : '$v'}';
+  }).join('&');
 }
 
 bool isPendingPayment(Map? order) => order?['status'] == 'pending_payment';
@@ -232,7 +245,7 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
           child: Center(
             child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(24), children: [
               if (working)
-                const Center(child: SizedBox(width: 48, height: 48, child: CircularProgressIndicator(semanticsLabel: 'Working')))
+                Center(child: SizedBox(width: 48, height: 48, child: CircularProgressIndicator(semanticsLabel: tr('Working'))))
               else
                 Icon(icon, size: 56, color: color, semanticLabel: title),
               const SizedBox(height: 16),

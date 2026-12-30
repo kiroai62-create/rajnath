@@ -8,12 +8,17 @@ use Illuminate\Support\Facades\DB;
 class WhatsAppInbox
 {
     /**
-     * The contact of a chat whose number is hidden (WhatsApp "LID"). When the number is known too, the LID chat and
-     * the number's contact become one.
+     * The contact of a chat whose number is hidden (WhatsApp "LID"). When WhatsApp itself gives the number too, the
+     * LID chat and the number's contact become one. A number the customer only typed never links a chat to it.
      */
     public function contactByJid(string $jid, ?string $e164, ?string $name = null): object
     {
         if ($e164) {
+            $byJid = DB::table('whatsapp_contacts')->where('wa_jid', $jid)->first();
+            if ($byJid && ! $byJid->phone_e164 && ! DB::table('whatsapp_contacts')->where('phone_e164', $e164)->exists()) {
+                // WhatsApp now tells us the number of this hidden chat: keep its history on the same row.
+                DB::table('whatsapp_contacts')->where('id', $byJid->id)->update(['phone_e164' => $e164, 'user_id' => $byJid->user_id ?? $this->customerId($e164), 'updated_at' => now()]);
+            }
             $c = $this->contact($e164, $name);
             if (! $c->wa_jid) {
                 DB::table('whatsapp_contacts')->where('wa_jid', $jid)->where('id', '!=', $c->id)->update(['wa_jid' => null]);
@@ -31,21 +36,45 @@ class WhatsAppInbox
         return $c;
     }
 
-    /** The customer told us their number in a hidden-number chat: remember it (unless another chat already has it). */
-    public function attachPhone(object $contact, string $e164): void
+    /**
+     * WhatsApp says this message really came from $e164 (Cloud API sender, or the number WhatsApp Web gave for the
+     * chat). The contact becomes verified for this chat. When the row was tied to a different hidden-number chat that
+     * never proved the number, that chat is detached first (with what it collected), so it cannot inherit the
+     * verified number, its account or its messages.
+     */
+    public function confirmFromChat(object $contact, string $e164, ?string $jid): object
     {
-        if ($contact->phone_e164 || DB::table('whatsapp_contacts')->where('phone_e164', $e164)->exists()) {
-            return;
+        if ($contact->phone_e164 !== $e164) {
+            return $contact;
         }
-        $userId = DB::table('users')->where('phone_e164', $e164)->where('kind', 'customer')->value('id');
-        DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['phone_e164' => $e164, 'user_id' => $contact->user_id ?? $userId, 'updated_at' => now()]);
+        $lid = $jid && str_ends_with($jid, '@lid') ? $jid : null;
+        if ($contact->wa_jid && $contact->wa_jid !== $lid && ! $contact->phone_verified) {
+            if ($lid) {
+                DB::table('whatsapp_contacts')->where('wa_jid', $lid)->where('id', '!=', $contact->id)->update(['wa_jid' => null]);
+            }
+            DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['wa_jid' => $lid, 'user_id' => $this->customerId($e164),
+                'pending' => null, 'collected' => null, 'phone_verified' => true, 'updated_at' => now()]);
+        } elseif (! $contact->phone_verified) {
+            DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['phone_verified' => true]);
+        } else {
+            return $contact;
+        }
+
+        return DB::table('whatsapp_contacts')->find($contact->id);
+    }
+
+    private function customerId(string $e164): ?int
+    {
+        $id = DB::table('users')->where('phone_e164', $e164)->where('kind', 'customer')->value('id');
+
+        return $id ? (int) $id : null;
     }
 
     /** The contact row for a number, created on first use and linked to the customer account with that mobile. */
     public function contact(string $e164, ?string $name = null): object
     {
         $c = DB::table('whatsapp_contacts')->where('phone_e164', $e164)->first();
-        $userId = DB::table('users')->where('phone_e164', $e164)->where('kind', 'customer')->value('id');
+        $userId = $this->customerId($e164);
         if (! $c) {
             DB::table('whatsapp_contacts')->insertOrIgnore(['phone_e164' => $e164, 'name' => $name ? mb_substr(strip_tags($name), 0, 120) : null, 'user_id' => $userId,
                 'created_at' => now(), 'updated_at' => now()]);

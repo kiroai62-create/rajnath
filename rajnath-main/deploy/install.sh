@@ -24,6 +24,7 @@ if [ ! -f "$ENVF" ]; then
     -e "s|^MARIADB_PASSWORD=.*|MARIADB_PASSWORD=$DBP|" \
     -e "s|^MARIADB_ROOT_PASSWORD=.*|MARIADB_ROOT_PASSWORD=$(rand 40)|" \
     -e "s|^WA_SIDECAR_SECRET=.*|WA_SIDECAR_SECRET=$(rand 48)|" \
+    -e "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(rand 40)|" \
     -e "s|^ADMIN_EMAIL=.*|ADMIN_EMAIL=$EMAIL|" \
     -e "s|^ADMIN_NAME=.*|ADMIN_NAME=\"$NAME\"|" \
     "$ENVF"
@@ -33,9 +34,20 @@ else
   echo "$ENVF already exists — keeping it."
 fi
 ln -sfn .env.production deploy/.env
-FIRST_RUN=1 deploy/deploy.sh
+# Backup folder and encryption key (sudo is asked for once if this user cannot create them).
+bash deploy/backup.sh --init
+# Nightly encrypted backup at 02:15 server time, run as this user (who owns the key and the backup folder).
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+LOG=/var/log/arj-backup.log
+as_root touch "$LOG" && as_root chown "$(id -u):$(id -g)" "$LOG"
+printf 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n15 2 * * * %s %s/deploy/backup.sh >> %s 2>&1\n' \
+  "$(id -un)" "$(pwd)" "$LOG" | as_root tee /etc/cron.d/arj-backup >/dev/null
+as_root chmod 644 /etc/cron.d/arj-backup
+echo "Nightly backup installed: /etc/cron.d/arj-backup (log: $LOG)."
+FIRST_RUN=1 bash deploy/deploy.sh
 echo
 echo "Done. Sign in at https://$DOMAIN/staff/login with the admin email and password printed above."
 echo "Lost the password? docker compose -f deploy/docker-compose.yml exec app php artisan arj:ensure-admin --reset --email=$EMAIL"
 echo "Then in the admin: My account (own password + two-factor) → Email & SMS → Payments setup → AI assistant → Languages."
-echo "Add the backup cron:  15 2 * * * $(pwd)/deploy/backup.sh >> /var/log/arj-backup.log 2>&1"
+echo "Backups: $(pwd)/deploy/backup.sh writes encrypted files to ${BACKUP_DIR:-/opt/arj-backups}. Copy the key"
+echo "${BACKUP_KEY_FILE:-/etc/arj/backup.key} off the server, and add an off-server copy (docs/ops/vps-deployment.md §3)."

@@ -97,6 +97,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
         if (_conversation != null) 'conversation': _conversation,
         if (widget.page != null) 'page': widget.page,
       }, timeout: const Duration(seconds: 90));
+      if (!mounted) return;
       setState(() {
         _conversation = r['conversation'] as String? ?? _conversation;
         _disclaimer = r['disclaimer'] as String? ?? _disclaimer;
@@ -114,6 +115,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
         );
       });
     } on ApiException catch (e) {
+      if (!mounted) return;
       setState(() {
         if (e.status == 429 && e.code == 'daily_limit') {
           _blocked = true;
@@ -162,8 +164,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
           final r = await state.api.post('/orders/${a['order_ref']}/pay', {});
           if (!mounted) return;
           final order = await runCheckout(context, state.api, r);
-          if (order != null && mounted)
-            await afterPurchase(context, state, order);
+          if (!mounted) return;
+          // Only an order the server reports as paid is confirmed. Cancelled or "decide later" sheets leave it unpaid.
+          if (isPaidLike(order)) {
+            await afterPurchase(context, state, order!);
+          } else if (isPendingPayment(order)) {
+            showSnack(context, 'Your order is saved. You can pay for it any time from Account › Orders.');
+          }
         } on ApiException catch (e) {
           if (mounted) showSnack(context, e.message);
         }
@@ -300,16 +307,16 @@ class _AssistantScreenState extends State<AssistantScreen> {
                   );
                 }
                 if (i >= _messages.length) {
-                  return const Align(
+                  return Align(
                     alignment: Alignment.centerLeft,
                     child: Padding(
-                      padding: EdgeInsets.all(8),
+                      padding: const EdgeInsets.all(8),
                       child: SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          semanticsLabel: 'Assistant is typing',
+                          semanticsLabel: tr('Assistant is typing'),
                         ),
                       ),
                     ),

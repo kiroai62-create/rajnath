@@ -13,7 +13,6 @@ use App\Domain\Reports\ReportDrafter;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Support\Tickets;
 use App\Http\Controllers\Controller;
-use App\Jobs\DraftReportWithAi;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use Carbon\CarbonImmutable;
@@ -263,7 +262,10 @@ class OperationsController extends Controller
     {
         $this->authorize('reports.fulfil');
         $j = $this->row('report_jobs', $ref);
-        $this->audit->record('report.viewed', null, ['job' => $j->ref]);
+        // The page reloads itself while the AI writes: one audit entry per person and report every 10 minutes.
+        if (Cache::add('report.viewed.'.auth()->id().'.'.$j->id, 1, 600)) {
+            $this->audit->record('report.viewed', null, ['job' => $j->ref]);
+        }
 
         $order = DB::table('orders')->find($j->order_id);
         $reportAi = app(AiProviders::class)->withPurpose('report');
@@ -329,25 +331,26 @@ class OperationsController extends Controller
             return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI).']);
         }
         $label = $provider ? $ai->label($provider).($model ? ' ('.$model.')' : '') : 'the default AI for reports';
-        Cache::put(ReportDrafter::busyKey((int) $j->id), ['by' => $label, 'at' => now()->toIso8601String()], now()->addMinutes(30));
-        DB::table('report_jobs')->where('id', $j->id)->update(['ai_error' => null]);
-        DraftReportWithAi::dispatch((int) $j->id, $provider, $model);
+        if (! ReportDrafter::queue((int) $j->id, $provider, $model, $label)) {
+            return back()->withErrors(['sections' => 'The AI is already writing this report. Wait for it to finish (this page refreshes by itself).']);
+        }
         if (Cache::has(ReportDrafter::busyKey((int) $j->id))) {
             return back()->with('status', "The AI is writing the report with $label. This page refreshes by itself; if that AI fails or reaches a limit, the next one takes over.");
         }
         $fresh = DB::table('report_jobs')->find($j->id);
-        if ($fresh->ai_error) {
+        $written = $fresh->ai_drafted_at && $fresh->ai_drafted_at !== $j->ai_drafted_at;
+        if ($fresh->ai_error && ! $written) {
             return back()->withErrors(['sections' => 'AI draft failed: '.mb_substr($fresh->ai_error, 0, 250)]);
         }
 
-        return back()->with('status', 'AI draft written ('.$fresh->ai_provider.'). Please read every section, correct anything needed, then approve.');
+        return back()->with('status', 'AI draft written ('.$fresh->ai_provider.'). '.($fresh->ai_error ? $fresh->ai_error.' ' : '').'Please read every section, correct anything needed, then approve.');
     }
 
     public function saveReport(Request $request, string $ref, ReportJobs $jobs): RedirectResponse
     {
         $this->authorize('reports.fulfil');
-        $d = $request->validate(['sections' => ['array'], 'sections.*' => ['nullable', 'string', 'max:30000'], 'action' => ['required', 'in:draft,complete']]);
-        $jobs->save($this->row('report_jobs', $ref), $d['sections'] ?? [], $d['action'] === 'complete', $request->user());
+        $d = $request->validate(['sections' => ['array'], 'sections.*' => ['nullable', 'string', 'max:30000'], 'action' => ['required', 'in:draft,complete'], 'allow_empty' => ['nullable', 'boolean']]);
+        $jobs->save($this->row('report_jobs', $ref), $d['sections'] ?? [], $d['action'] === 'complete', $request->user(), (bool) ($d['allow_empty'] ?? false));
 
         return back()->with('status', $d['action'] === 'complete' ? 'Report approved and sent to the customer (email, app and WhatsApp).' : 'Draft saved.');
     }

@@ -6,11 +6,13 @@ use App\Domain\Assistant\AiProviders;
 use App\Domain\Astro\Vedic;
 use App\Domain\Content\RashifalWriter;
 use App\Domain\Notify\StaffAlerts;
+use App\Jobs\DraftReportWithAi;
 use App\Support\Audit\AuditLogger;
 use App\Support\Settings\SettingsRepository;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
 
@@ -48,18 +50,28 @@ class ReportDrafter
         if (mb_strlen($got[$key] ?? '') < 60) {
             throw new RuntimeException($this->ai->label($provider).' returned an unusable section.');
         }
-        $all = json_decode((string) $job->sections, true) ?: [];
+        // Only this section changes, on the text as it is now (not as it was when the page was opened).
+        $all = json_decode((string) DB::table('report_jobs')->where('id', $job->id)->value('sections'), true) ?: [];
         $all[$key] = $got[$key];
-        DB::table('report_jobs')->where('id', $job->id)->update(['sections' => json_encode($all, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
+        DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update(['sections' => json_encode($all, JSON_UNESCAPED_UNICODE),
+            'content_version' => DB::raw('content_version + 1'), 'updated_at' => now()]);
         $this->audit->record('report.ai_section_rewritten', null, ['job' => $job->ref, 'section' => $key, 'written_by' => $this->writtenBy()], null, 'system');
 
         return $got[$key];
     }
 
-    /** First day of the period the report covers: the day the details were submitted (stored), else today (India time). */
-    private static function periodStart(object $job): CarbonImmutable
+    /**
+     * First day of the period the report covers: the day the details were submitted (stored), else the day the job
+     * was last changed (India time). The admin page shows the same date.
+     */
+    public static function periodStart(object $job): CarbonImmutable
     {
-        return ! empty($job->period_from) ? CarbonImmutable::parse($job->period_from, 'Asia/Kolkata')->startOfDay() : CarbonImmutable::now('Asia/Kolkata')->startOfDay();
+        if (! empty($job->period_from)) {
+            return CarbonImmutable::parse($job->period_from, 'Asia/Kolkata')->startOfDay();
+        }
+        $at = $job->updated_at ?? $job->created_at ?? null;
+
+        return ($at ? CarbonImmutable::parse($at, 'UTC')->setTimezone('Asia/Kolkata') : CarbonImmutable::now('Asia/Kolkata'))->startOfDay();
     }
 
     /** AI is on and drafting is not switched off (Admin › AI assistant). */
@@ -82,12 +94,16 @@ class ReportDrafter
         $this->provider = $provider ?: null;
         $this->model = $model ?: null;
         $this->attempts = [];
+        $this->deadline = null;
     }
+
+    /** Unix time by which this draft must be finished (null = no limit). */
+    private ?float $deadline = null;
 
     /** The providers this draft uses, with the staff choice first. */
     private function ai(): AiProviders
     {
-        return $this->ai->withPurpose('report')->prefer($this->provider, $this->model);
+        return $this->ai->withPurpose('report')->prefer($this->provider, $this->model)->withDeadline($this->deadline);
     }
 
     /** "Gemini · gemini-x" (or "Gemini · … + Mistral · …" when parts came from different AIs), max 60 characters. */
@@ -102,17 +118,46 @@ class ReportDrafter
         return $this->ai->describeAttempts($this->attempts);
     }
 
+    /** Sections the last draft could not write (empty), by key. @var list<string> */
+    private array $missing = [];
+
+    /** True when the last draft was kept beside staff text that was saved while the AI was writing. */
+    private bool $conflict = false;
+
+    /** Seconds kept free before a deadline: no new chunk is started with less time left. */
+    private const CHUNK_MIN_SECONDS = 90;
+
+    /** Seconds needed to start the extra "too short" pass. */
+    private const RETRY_MIN_SECONDS = 240;
+
+    /** Titles of the sections the last draft left empty. @return list<string> */
+    public function missingSections(object $job): array
+    {
+        $defs = ReportJobs::sections($job->offering_slug, false);
+
+        return array_values(array_map(fn ($k) => $defs[$k] ?? $k, $this->missing));
+    }
+
     /**
      * Drafts every section of the report job and saves it (status stays "in_preparation" for review).
      *
+     * $deadline (unix time) ends the work in time: no chunk starts with less than CHUNK_MIN_SECONDS left and every AI
+     * request is cut to the time left. $seenVersion is the content_version when the draft was asked for: if staff
+     * saved the text since, nothing they wrote is replaced (the AI fills only empty sections and the whole AI draft is
+     * kept in ai_suggestion).
+     *
      * @throws RuntimeException when no AI provider answered or the reply was unusable
      */
-    public function draft(object $job, ?string $provider = null, ?string $model = null): array
+    public function draft(object $job, ?string $provider = null, ?string $model = null, ?float $deadline = null, ?int $seenVersion = null): array
     {
         $this->choose($provider, $model);
+        $this->deadline = $deadline;
+        $this->missing = [];
+        $this->conflict = false;
         if ($job->status !== 'in_preparation' || ! $job->chart) {
             throw new RuntimeException('Report is not ready for drafting.');
         }
+        $seenVersion ??= (int) ($job->content_version ?? 0);
         $defs = ReportJobs::sections($job->offering_slug, false);
         $title = (string) (DB::table('offerings as o')->join('offering_translations as t', 't.offering_id', '=', 'o.id')
             ->where('o.slug', $job->offering_slug)->where('t.locale', 'en')->value('t.title') ?: str_replace('-', ' ', $job->offering_slug));
@@ -128,46 +173,78 @@ class ReportDrafter
         // would lose every section. Each part sees the same chart, period and question.
         // A part no AI could write is left empty (staff can rewrite it alone); the draft fails only when too little came back.
         $sections = [];
+        $failed = [];
         $lastError = null;
         foreach (array_chunk($defs, 2, true) as $part) {
+            if ($this->ai()->secondsLeft() < self::CHUNK_MIN_SECONDS) {
+                $failed += array_fill_keys(array_keys($part), true);
+                $lastError ??= new RuntimeException('Out of time before every part was written.');
+
+                continue;
+            }
             try {
                 [, , $got] = $this->draftPart($title, $part, $chart, $subjects, $lang, $period, $sky, $job);
                 $sections += $got;
             } catch (RuntimeException $e) {
                 report($e);
                 $lastError = $e;
+                // Every AI in the order was already tried for these sections: no second pass for them.
+                $failed += array_fill_keys(array_keys($part), true);
             }
         }
         $sections = array_replace(array_fill_keys(array_keys($defs), ''), $sections);
-        // A section that came back much shorter than asked (or not at all) is written again on its own, once.
+        // A section that came back much shorter than asked is written again on its own, once, while time allows.
         foreach ($sections as $k => $text) {
-            if (mb_strlen($text) < $this->words() * 3) {
-                try {
-                    [, , $again] = $this->draftPart($title, [$k => $defs[$k]], $chart, $subjects, $lang, $period, $sky, $job);
-                } catch (RuntimeException $e) {
-                    report($e);
-                    $lastError = $e;
-
-                    continue;
-                }
-                if (mb_strlen($again[$k] ?? '') > mb_strlen($text)) {
-                    $sections[$k] = $again[$k];
-                }
+            if (isset($failed[$k]) || mb_strlen($text) >= $this->words() * 3 || $this->ai()->secondsLeft() < self::RETRY_MIN_SECONDS) {
+                continue;
             }
-        }
-        // Acharya Ji's own note is never written by the AI and never overwritten.
-        $old = json_decode((string) $job->sections, true) ?: [];
-        if (! empty($old[ReportJobs::NOTE])) {
-            $sections = [ReportJobs::NOTE => $old[ReportJobs::NOTE]] + $sections;
+            try {
+                [, , $again] = $this->draftPart($title, [$k => $defs[$k]], $chart, $subjects, $lang, $period, $sky, $job);
+            } catch (RuntimeException $e) {
+                report($e);
+                $lastError = $e;
+
+                continue;
+            }
+            if (mb_strlen($again[$k] ?? '') > mb_strlen($text)) {
+                $sections[$k] = $again[$k];
+            }
         }
         if (count(array_filter($sections, fn ($t) => mb_strlen($t) >= 60)) < min(2, count($defs))) {
             throw $lastError ?? new RuntimeException('The AI returned an unusable draft. '.$this->lastAttempts());
         }
-        DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update([
-            'sections' => json_encode($sections, JSON_UNESCAPED_UNICODE), 'ai_drafted_at' => now(), 'ai_provider' => $this->writtenBy(), 'ai_error' => null, 'updated_at' => now(),
+        $this->missing = array_keys(array_filter($sections, fn ($t) => trim($t) === ''));
+        $partly = $this->missing ? 'Partly written: not written: '.implode(', ', $this->missingSections($job)).'. Rewrite those sections with AI or write them by hand.' : null;
+
+        // Acharya Ji's own note is never written by the AI and never overwritten.
+        $current = DB::table('report_jobs')->where('id', $job->id)->first(['sections', 'content_version', 'status']);
+        $now = json_decode((string) ($current->sections ?? ''), true) ?: [];
+        $ai = $sections;
+        if (! empty($now[ReportJobs::NOTE])) {
+            $sections = [ReportJobs::NOTE => $now[ReportJobs::NOTE]] + $sections;
+        }
+        $base = ['ai_drafted_at' => now(), 'ai_provider' => $this->writtenBy(), 'content_version' => DB::raw('content_version + 1'), 'updated_at' => now()];
+        $n = DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->where('content_version', $seenVersion)->update($base + [
+            'sections' => json_encode($sections, JSON_UNESCAPED_UNICODE), 'ai_suggestion' => null, 'ai_error' => $partly,
         ]);
+        if (! $n && ($current->status ?? '') === 'in_preparation') {
+            // Staff saved the text while the AI was writing: keep every word they wrote, fill only empty sections and
+            // keep the whole AI draft beside the editor.
+            $this->conflict = true;
+            $merged = $now;
+            foreach ($ai as $k => $text) {
+                if (trim((string) ($merged[$k] ?? '')) === '' && $text !== '') {
+                    $merged[$k] = $text;
+                }
+            }
+            DB::table('report_jobs')->where('id', $job->id)->where('status', 'in_preparation')->update($base + [
+                'sections' => json_encode($merged, JSON_UNESCAPED_UNICODE), 'ai_suggestion' => json_encode($ai, JSON_UNESCAPED_UNICODE),
+                'ai_error' => mb_substr('The report was saved by staff while the AI was writing, so your text was kept. The AI text was added only to empty sections; the full AI draft is shown under each section. '.($partly ?? ''), 0, 250),
+            ]);
+            $sections = $merged;
+        }
         $this->audit->record('report.ai_drafted', null, ['job' => $job->ref, 'written_by' => $this->writtenBy(), 'chosen' => $this->provider, 'chosen_model' => $this->model,
-            'tried' => collect($this->attempts)->pluck('provider')->unique()->values()->all()], null, 'system');
+            'tried' => collect($this->attempts)->pluck('provider')->unique()->values()->all(), 'missing' => $this->missing, 'kept_staff_text' => $this->conflict], null, 'system');
 
         return $sections;
     }
@@ -217,32 +294,81 @@ class ReportDrafter
     }
 
     /**
+     * Queues the background draft unless one is already queued or running for this report. The busy marker carries a
+     * token: only the job that set it clears it. The draft starts from the text version as it is now, so text staff
+     * save meanwhile is never overwritten. Inside a transaction everything happens after the commit.
+     *
+     * @return bool false when a draft is already being written
+     */
+    public static function queue(int $jobId, ?string $provider = null, ?string $model = null, string $by = 'the default AI for reports'): bool
+    {
+        $queued = true;
+        DB::afterCommit(function () use ($jobId, $provider, $model, $by, &$queued) {
+            $token = Str::random(24);
+            if (! Cache::add(self::busyKey($jobId), ['by' => $by, 'at' => now()->toIso8601String(), 'token' => $token], now()->addSeconds(DraftReportWithAi::TIMEOUT + 300))) {
+                $queued = false;
+
+                return;
+            }
+            DB::table('report_jobs')->where('id', $jobId)->update(['ai_error' => null]);
+            $version = (int) DB::table('report_jobs')->where('id', $jobId)->value('content_version');
+            DraftReportWithAi::dispatch($jobId, $provider, $model, $token, $version);
+        });
+
+        return $queued;
+    }
+
+    /** Clears the busy marker only when it belongs to this run (a marker without token belongs to older runs). */
+    public static function release(int $jobId, ?string $token): void
+    {
+        $busy = Cache::get(self::busyKey($jobId));
+        if (! is_array($busy) || ($busy['token'] ?? null) === $token) {
+            Cache::forget(self::busyKey($jobId));
+        }
+    }
+
+    /**
      * Drafts and alerts the team; failures are recorded on the job so staff can retry or write by hand.
      * $provider/$model: the AI staff chose on the report page (null = the "Reports" choice, then the order).
+     * $deadline: unix time by which the work must be done (the job passes its timeout minus a margin).
      */
-    public function draftAndNotify(int $jobId, ?string $provider = null, ?string $model = null): bool
+    public function draftAndNotify(int $jobId, ?string $provider = null, ?string $model = null, ?string $token = null, ?int $seenVersion = null, ?float $deadline = null): bool
     {
         $job = DB::table('report_jobs')->find($jobId);
         if (! $job || $job->status !== 'in_preparation') {
-            Cache::forget(self::busyKey($jobId));
+            self::release($jobId, $token);
 
             return false;
         }
         $name = DB::table('users')->where('id', $job->user_id)->value('name') ?: 'A customer';
         try {
-            $this->draft($job, $provider, $model);
-            app(StaffAlerts::class)->send('reports.fulfil', 'AI draft ready to review', "The AI has written the draft of report {$job->ref} ({$job->offering_slug}) for $name. ".$this->lastAttempts().' Please check, edit and approve it.', route('admin.ops.report', $job->ref));
+            $this->draft($job, $provider, $model, $deadline, $seenVersion);
+            $missing = $this->missingSections($job);
+            [$subject, $what] = $missing
+                ? ['AI draft partly written', 'The AI has partly written the draft of report '.$job->ref.' ('.$job->offering_slug.') for '.$name.'. Not written: '.implode(', ', $missing).'.']
+                : ['AI draft ready to review', 'The AI has written the draft of report '.$job->ref.' ('.$job->offering_slug.') for '.$name.'.'];
+            if ($this->conflict) {
+                $what .= ' Staff saved the report while the AI was writing: their text was kept and the AI draft is shown beside it.';
+            }
+            app(StaffAlerts::class)->send('reports.fulfil', $subject, $what.' '.$this->lastAttempts().' Please check, edit and approve it.', route('admin.ops.report', $job->ref));
 
             return true;
         } catch (Throwable $e) {
             report($e);
-            DB::table('report_jobs')->where('id', $job->id)->update(['ai_error' => mb_substr($e->getMessage(), 0, 250), 'updated_at' => now()]);
-            app(StaffAlerts::class)->send('reports.fulfil', 'Report to prepare', "$name submitted details for report {$job->ref} ({$job->offering_slug}). The AI draft failed (".mb_substr($e->getMessage(), 0, 160).'); retry it from the report page with another AI or write it by hand.', route('admin.ops.report', $job->ref));
+            self::recordFailure($job, $e->getMessage());
 
             return false;
         } finally {
-            Cache::forget(self::busyKey($jobId));
+            self::release($jobId, $token);
         }
+    }
+
+    /** The draft did not come: the error is shown on the report and the team is told to retry or write it by hand. */
+    public static function recordFailure(object $job, string $error): void
+    {
+        $name = DB::table('users')->where('id', $job->user_id)->value('name') ?: 'A customer';
+        DB::table('report_jobs')->where('id', $job->id)->update(['ai_error' => mb_substr($error, 0, 250)]);
+        app(StaffAlerts::class)->send('reports.fulfil', 'Report to prepare', "$name submitted details for report {$job->ref} ({$job->offering_slug}). The AI draft failed (".mb_substr($error, 0, 160).'); retry it from the report page with another AI or write it by hand.', route('admin.ops.report', $job->ref));
     }
 
     /** Compact text of the chart(s) for the prompt. */

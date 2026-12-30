@@ -19,6 +19,9 @@ class Coupons
     /** Order statuses that count as a use of the coupon. */
     public const COUNTED = ['pending_payment', 'paid', 'partially_refunded', 'refunded'];
 
+    /** How long an unpaid order keeps its place in a coupon's overall usage limit. */
+    public const UNPAID_HOLD_MINUTES = 60;
+
     /** What a coupon can apply to: service family codes plus "product" (gem store). */
     public const SCOPES = ['consultation' => 'Consultations', 'vastu' => 'Vastu', 'remedy' => 'Remedies', 'puja' => 'Puja', 'chadhava' => 'Chadhava',
         'report' => 'Reports', 'bundle' => 'Report bundles', 'written_question' => 'Ask a question', 'product' => 'Gem store'];
@@ -53,7 +56,12 @@ class Coupons
             $fail('This coupon needs an order of at least '.Money::format((int) $c->min_order_minor).'.');
         }
         $uses = fn () => DB::table('coupon_redemptions as r')->join('orders as o', 'o.id', '=', 'r.order_id')->where('r.coupon_id', $c->id)->whereIn('o.status', self::COUNTED);
-        if ($c->usage_limit !== null && $uses()->count() >= $c->usage_limit) {
+        // For the overall limit an unpaid order holds its use only for a while, so accounts that start orders and never
+        // pay cannot use up a limited coupon for everyone (the customer's own limit still counts every unpaid order).
+        $heldUses = fn () => DB::table('coupon_redemptions as r')->join('orders as o', 'o.id', '=', 'r.order_id')->where('r.coupon_id', $c->id)
+            ->where(fn ($q) => $q->whereIn('o.status', array_diff(self::COUNTED, ['pending_payment']))
+                ->orWhere(fn ($p) => $p->where('o.status', 'pending_payment')->where('o.created_at', '>', now()->subMinutes(self::UNPAID_HOLD_MINUTES))));
+        if ($c->usage_limit !== null && $heldUses()->count() >= $c->usage_limit) {
             $fail('This coupon has been fully used.');
         }
         if ($uses()->where('r.user_id', $user->id)->count() >= max(1, (int) $c->per_user_limit)) {

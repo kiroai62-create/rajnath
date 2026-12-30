@@ -14,8 +14,10 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\PersonalAccessToken;
 
 /**
  * App parity for the website account: support tickets, contact change with OTP, sign out
@@ -94,9 +96,8 @@ class AccountApiController extends Controller
         } catch (ValidationException) {
             throw ValidationException::withMessages(['contact' => 'Enter a valid email address or 10-digit mobile number.']);
         }
-        if (User::where($ch === 'email' ? 'email' : 'phone_e164', $dest)->where('id', '!=', $r->user()->id)->exists()) {
-            throw ValidationException::withMessages(['contact' => 'This '.($ch === 'email' ? 'email' : 'number').' is already used by another account.']);
-        }
+        // A code is sent whether or not another account uses this contact (no account enumeration);
+        // confirming refuses a contact another account has verified.
         try {
             $ref = $this->otp->issue($ch, $dest, 'change_contact', $r->ip(), $r->user()->id);
         } catch (OtpException $e) {
@@ -106,7 +107,7 @@ class AccountApiController extends Controller
         return response()->json(['data' => ['challenge' => $ref, 'sent_to' => $this->otp->maskedDestination($ref)]]);
     }
 
-    public function confirmContactChange(Request $r): JsonResponse
+    public function confirmContactChange(Request $r, CustomerAuth $auth): JsonResponse
     {
         $d = $r->validate(['challenge' => ['required', 'string', 'size:26'], 'code' => ['required', 'string', 'max:10']]);
         try {
@@ -116,13 +117,17 @@ class AccountApiController extends Controller
         }
         $u = $r->user();
         abort_unless((int) $c['user_id'] === $u->id, 403);
-        DB::transaction(function () use ($u, $c) {
+        DB::transaction(function () use ($u, $c, $auth) {
             $col = $c['channel'] === 'email' ? 'email' : 'phone_e164';
-            if (User::where($col, $c['destination'])->where('id', '!=', $u->id)->lockForUpdate()->exists()) {
-                throw ValidationException::withMessages(['code' => 'This address was just taken by another account.']);
+            if (CustomerAuth::contactTaken($c['channel'], $c['destination'], $u->id, lock: true)) {
+                throw ValidationException::withMessages(['code' => 'This '.($c['channel'] === 'email' ? 'email' : 'number').' is already used by another account.']);
             }
+            // The code proved the contact is this customer's: an unverified copy on another account is removed.
+            $auth->releaseUnverified($c['channel'], $c['destination'], $u->id);
             $u->forceFill([$col => $c['destination'], ($c['channel'] === 'email' ? 'email_verified_at' : 'phone_verified_at') => now()])->save();
         });
+        // A changed sign-in contact ends the other sign-ins (as "sign out everywhere" does).
+        $this->signOutOtherDevices($r);
         $this->audit->record('customer.contact_changed', $u, ['channel' => $c['channel'], 'via' => 'api'], $u);
 
         return response()->json(['data' => MeController::present($u->fresh())]);
@@ -131,12 +136,24 @@ class AccountApiController extends Controller
     public function signOutOthers(Request $r): JsonResponse
     {
         $u = $r->user();
-        $current = $u->currentAccessToken()->id;
-        DB::table('sessions')->where('user_id', $u->id)->delete();
-        $u->tokens()->where('id', '!=', $current)->delete();
+        $this->signOutOtherDevices($r);
         $this->audit->record('customer.signed_out_everywhere', $u, ['via' => 'api'], $u);
 
         return response()->json(['data' => ['status' => 'signed_out_others']]);
+    }
+
+    /** Ends every other app sign-in and every browser session (remember-me cookies included) and their push tokens. */
+    private function signOutOtherDevices(Request $r): void
+    {
+        $u = $r->user();
+        $token = $u->currentAccessToken();
+        $current = $token instanceof PersonalAccessToken ? $token->id : null;
+        DB::table('sessions')->where('user_id', $u->id)->delete();
+        NotificationController::forgetOtherPushTokens($u->id, $current);
+        $u->tokens()->when($current, fn ($q) => $q->where('id', '!=', $current))->delete();
+        // A new remember token makes every "remember me" browser cookie invalid.
+        $u->setRememberToken(Str::random(60));
+        $u->save();
     }
 
     // ---------- Privacy ----------

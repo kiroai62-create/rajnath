@@ -140,9 +140,14 @@ class CommsAdminHardeningTest extends TestCase
         $this->assertTrue(app(WhatsAppConfig::class)->available());
         $save([])->assertSessionHasNoErrors();
 
+        $this->assertNull(app(WhatsAppConfig::class)->inboundWarning());
+
+        // An install that never saved the App secret keeps sending (only incoming messages need it) and is warned.
         DB::table('settings')->where('key', 'whatsapp.cloud.app_secret')->delete();
         Cache::flush();
-        $this->assertFalse(app(WhatsAppConfig::class)->available(), 'without the App secret the badge no longer says connected');
+        $this->assertTrue(app(WhatsAppConfig::class)->available(), 'outbound messages still work without the App secret');
+        $this->assertFalse(app(WhatsAppConfig::class)->cloudInboundReady());
+        $this->assertStringContainsString('App secret', (string) app(WhatsAppConfig::class)->inboundWarning());
     }
 
     public function test_inbox_reloads_audit_once_and_a_failed_reply_keeps_needs_person(): void

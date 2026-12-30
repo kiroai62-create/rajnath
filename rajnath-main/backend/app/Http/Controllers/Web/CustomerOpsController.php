@@ -2,9 +2,9 @@
 
 namespace App\Http\Controllers\Web;
 
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Privacy\PrivacyService;
 use App\Domain\Puja\PujaBookings;
-use App\Domain\Payments\PaymentPlan;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Support\Tickets;
 use App\Http\Controllers\Controller;
@@ -16,6 +16,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -60,6 +61,7 @@ class CustomerOpsController extends Controller
     {
         $b = DB::table('puja_bookings')->where('ref', $ref)->first();
         $u = $r->user();
+        abort_unless($u?->isActive(), 403);
         abort_unless($b && ($b->user_id === $u->id || ($u->isStaff() && $r->session()->has('staff_mfa_at') && $u->can('puja.fulfil'))), 404);
         $path = (json_decode($b->evidence ?? '{}', true)['photos'] ?? [])[$i] ?? null;
         abort_unless($path && Storage::disk(PujaBookings::DISK)->exists($path), 404);
@@ -87,7 +89,7 @@ class CustomerOpsController extends Controller
             $sections = PaymentPlan::previewSections(array_replace(array_fill_keys(array_keys(ReportJobs::sections($j->offering_slug)), ''), (array) $sections));
         }
 
-        return view('account.reports.show', ['j' => $j, 'title' => ($o ? DB::table('offering_translations')->where('offering_id', $o->id)->where('locale', 'en')->value('title') : null) ?? \Illuminate\Support\Str::headline($j->offering_slug),
+        return view('account.reports.show', ['j' => $j, 'title' => ($o ? DB::table('offering_translations')->where('offering_id', $o->id)->where('locale', 'en')->value('title') : null) ?? Str::headline($j->offering_slug),
             'order' => $order, 'due' => $due,
             'defs' => ReportJobs::sections($j->offering_slug), 'sections' => $sections, 'chart' => $j->chart ? json_decode($j->chart, true) : null,
             'subjects' => $j->subjects ? json_decode($j->subjects, true) : [], 'two' => ReportJobs::needsTwo($j->offering_slug),

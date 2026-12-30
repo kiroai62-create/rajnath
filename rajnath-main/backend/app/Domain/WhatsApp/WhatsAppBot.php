@@ -11,6 +11,7 @@ use App\Models\Enquiry;
 use App\Models\Offering;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
+use App\Support\Settings\SettingsRepository;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
@@ -90,7 +91,7 @@ class WhatsAppBot
     /** "STOP": no more WhatsApp updates for the linked account. */
     private function optOut(object $contact): string
     {
-        if ($contact->user_id) {
+        if ($contact->user_id && $contact->phone_verified) {
             DB::table('consents')->where('user_id', $contact->user_id)->where('type', 'whatsapp_updates')->whereNull('withdrawn_at')->update(['withdrawn_at' => now()]);
         }
         DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => null, 'updated_at' => now()]);
@@ -100,7 +101,8 @@ class WhatsAppBot
 
     private function reply(object $contact, object $msg): string
     {
-        $user = $contact->user_id ? User::find($contact->user_id) : null;
+        // Only a number WhatsApp proved for this chat links it to an account (a typed number never does).
+        $user = $contact->user_id && $contact->phone_verified ? User::find($contact->user_id) : null;
         $pending = $contact->pending ? (json_decode($contact->pending, true) ?: null) : null;
         $collected = $contact->collected ? (json_decode($contact->collected, true) ?: []) : [];
         if (! $this->ai->available()) {
@@ -124,11 +126,12 @@ class WhatsAppBot
             // and the payment / details links sign them in. Hidden-number chats are sent to the website.
             $canBook = $contact->phone_verified && $contact->phone_e164 && (! $user || ! $user->isStaff());
             $tools = new AssistantTools($canBook ? $user : null, 'whatsapp');
+            $tools->scope = 'wa:'.$contact->id;
             if ($canBook) {
                 $tools->userResolver = fn () => $this->accountFor(DB::table('whatsapp_contacts')->find($contact->id));
-                $tools->linkWrapper = fn (User $u, string $url) => WhatsAppLink::to($u, $url);
+                $tools->linkWrapper = fn (User $u, string $url) => WhatsAppLink::to($u, $url, DB::table('whatsapp_contacts')->find($contact->id));
             }
-            [, , $text] = $this->ai->withPurpose('whatsapp')->completeWithTools($messages, AssistantTools::definitions($canBook, (bool) app(\App\Support\Settings\SettingsRepository::class)->get('ai.web_search', true)),
+            [, , $text] = $this->ai->withPurpose('whatsapp')->completeWithTools($messages, AssistantTools::definitions($canBook, (bool) app(SettingsRepository::class)->get('ai.web_search', true)),
                 fn ($name, $args) => $tools->run($name, $args), 6, 50);
             // The payment or details link must reach the customer even if the AI forgot to write it.
             foreach (collect($tools->actions)->whereIn('type', ['pay', 'details'])->unique('url') as $a) {
@@ -159,9 +162,6 @@ class WhatsAppBot
                 : "Booking, payment and reports happen on the website or app: give the exact page ($site/services/<slug>, $site/account/sign-in). ")
             ."Services other than Acharya Ji's own consultation are booked with a small advance (usually 5%) and the balance is paid after the work; live consultations are paid in full. "
             .'Never ask for card, UPI PIN, OTP or passwords; never promise outcomes. If the customer is upset, asks for a person, or you cannot help, add [HANDOFF] at the very end.';
-        if (! empty($contact->notes)) {
-            $p .= "\n\nNotes from our team about this customer (use them, never quote them): ".mb_substr((string) $contact->notes, 0, 2000);
-        }
         if ($pending) {
             $missing = array_values(array_diff($pending['fields'] ?? [], array_keys($collected)));
             $p .= "\n\nOPEN TASK: our team needs details for ".($pending['label'] ?? 'the customer\'s request').'. Still missing: '
@@ -183,10 +183,12 @@ class WhatsAppBot
         if (! $contact->phone_verified || ! $contact->phone_e164) {
             return null;
         }
-        $u = User::query()->where('phone_e164', $contact->phone_e164)->first();
+        $u = User::query()->where('phone_e164', $contact->phone_e164)->where(fn ($q) => $q->whereNotNull('phone_verified_at')->orWhere('kind', '!=', User::KIND_CUSTOMER))->first();
         if ($u) {
             return $u->isStaff() || ! $u->isActive() ? null : $u;
         }
+        // WhatsApp proved this number; an account that only typed it (never verified) gives it up.
+        User::query()->where('phone_e164', $contact->phone_e164)->whereNull('phone_verified_at')->where('kind', User::KIND_CUSTOMER)->update(['phone_e164' => null, 'updated_at' => now()]);
         $collected = $contact->collected ? (json_decode($contact->collected, true) ?: []) : [];
         $u = new User(['name' => mb_substr((string) ($collected['name'] ?? $contact->name ?? 'Customer'), 0, 120)]);
         $u->kind = User::KIND_CUSTOMER;
@@ -214,7 +216,7 @@ class WhatsAppBot
                 }
                 if ($tag[1] === 'SAVE') {
                     foreach ($data as $k => $v) {
-                        if (isset(self::FIELDS[$k]) && is_string($v) && preg_match(self::FIELDS[$k], trim($v))) {
+                        if (isset(self::FIELDS[$k]) && is_string($v) && preg_match(self::FIELDS[$k], trim($v)) && self::validValue($k, trim($v))) {
                             $save[$k] = mb_substr(trim(strip_tags($v)), 0, 1500);
                         }
                     }
@@ -226,10 +228,8 @@ class WhatsAppBot
         $handoff = str_contains($text, Assistant::HANDOFF);
         $clean = self::plain(preg_replace('/\[\[(SAVE|ENQUIRY):.*?\]\]/s', '', str_replace(Assistant::HANDOFF, '', $text)));
 
-        if (! empty($save['phone']) && ($e164 = WhatsAppConfig::e164((string) $save['phone']))) {
-            $this->inbox->attachPhone($contact, $e164);
-            $contact = DB::table('whatsapp_contacts')->find($contact->id);
-        }
+        // A typed mobile number stays in the collected answers only (used for the enquiry). It never becomes the chat's
+        // number or links an account: only WhatsApp itself can prove a number (see WhatsAppInbox::confirmFromChat).
         if ($save) {
             $collected = array_merge($collected, $save);
             DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['collected' => json_encode($collected, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
@@ -269,8 +269,8 @@ class WhatsAppBot
         if (! $missing && ($pending['type'] ?? '') === 'enquiry_new') {
             DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => null, 'updated_at' => now()]);
             $fresh = DB::table('whatsapp_contacts')->find($contact->id);
-            if ($fresh->phone_e164) {
-                $this->createEnquiry($fresh, $fresh->user_id ? User::find($fresh->user_id) : null, $collected, ['summary' => preg_replace('/^a new request \(|\)$/', '', (string) ($pending['label'] ?? ''))]);
+            if (self::enquiryPhone($fresh, $collected)) {
+                $this->createEnquiry($fresh, $fresh->user_id && $fresh->phone_verified ? User::find($fresh->user_id) : null, $collected, ['summary' => preg_replace('/^a new request \(|\)$/', '', (string) ($pending['label'] ?? ''))]);
             }
 
             return;
@@ -285,13 +285,15 @@ class WhatsAppBot
     /** A request typed on WhatsApp becomes an enquiry (at most three a day per number). */
     private function createEnquiry(object $contact, ?User $user, array $collected, array $data): void
     {
-        if (! $contact->phone_e164) {
+        $phone = self::enquiryPhone($contact, $collected);
+        if (! $phone) {
             // Hidden-number chat: ask for the number first; the enquiry is made once it is known.
             DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => json_encode(['type' => 'enquiry_new', 'ref' => '', 'label' => 'a new request ('.mb_substr((string) ($data['summary'] ?? ''), 0, 80).')', 'fields' => ['phone', 'name']]), 'updated_at' => now()]);
 
             return;
         }
-        if (Enquiry::where('phone_e164', $contact->phone_e164)->where('created_at', '>=', now()->subDay())->count() >= 3) {
+        $typed = ! $contact->phone_e164;
+        if (Enquiry::where('phone_e164', $phone)->where('created_at', '>=', now()->subDay())->count() >= 3) {
             return;
         }
         $slug = is_string($data['service'] ?? null) ? trim($data['service']) : '';
@@ -299,18 +301,35 @@ class WhatsAppBot
         $summary = mb_substr(trim(strip_tags((string) ($data['summary'] ?? ''))), 0, 1000);
         $e = Enquiry::create([
             'user_id' => $user?->id, 'offering_id' => $offering?->id, 'name' => mb_substr($collected['name'] ?? $user?->name ?? $contact->name ?? 'WhatsApp customer', 0, 120),
-            'phone_e164' => $contact->phone_e164, 'email' => $collected['email'] ?? $user?->email, 'mode' => $collected['mode'] ?? null,
+            'phone_e164' => $phone, 'email' => $collected['email'] ?? $user?->email, 'mode' => $collected['mode'] ?? null,
             'preferred_date' => isset($collected['preferred_date']) && $collected['preferred_date'] >= now('Asia/Kolkata')->format('Y-m-d') ? $collected['preferred_date'] : null,
             'birth_date' => $collected['birth_date'] ?? null, 'birth_time' => $collected['birth_time'] ?? null, 'birth_place' => $collected['birth_place'] ?? null,
-            'message' => trim('[WhatsApp] '.($offering ? '' : ($slug !== '' ? 'Service: '.mb_substr($slug, 0, 120).'. ' : '')).$summary),
+            'message' => trim('[WhatsApp'.($typed ? ', number typed in a hidden-number chat, not verified' : '').'] '.($offering ? '' : ($slug !== '' ? 'Service: '.mb_substr($slug, 0, 120).'. ' : '')).$summary),
         ]);
         $e->forceFill(['whatsapp_answers' => json_encode($collected, JSON_UNESCAPED_UNICODE), 'source' => 'whatsapp'])->save();
         $this->audit->record('enquiry.created', $e, ['via' => 'whatsapp'], null, 'whatsapp');
-        app(StaffAlerts::class)->send('bookings.view', 'New WhatsApp enquiry', ($e->name).' ('.$contact->phone_e164.') on WhatsApp: '.($offering?->t('en')?->title ?? $slug).'. '.$summary, route('admin.enquiries.show', $e));
+        app(StaffAlerts::class)->send('bookings.view', 'New WhatsApp enquiry', ($e->name).' ('.$phone.($typed ? ', typed' : '').') on WhatsApp: '.($offering?->t('en')?->title ?? $slug).'. '.$summary, route('admin.enquiries.show', $e));
         $fields = array_values(array_diff(['name', 'birth_date', 'birth_time', 'birth_place', 'preferred_date'], array_keys($collected)));
         if ($fields) {
             DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => json_encode(['type' => 'enquiry', 'ref' => $e->ref, 'label' => 'enquiry '.substr($e->ref, -8), 'fields' => $fields]), 'updated_at' => now()]);
         }
+    }
+
+    /** The chat's own number, or for a hidden-number chat the number the customer typed (enquiry record only). */
+    private static function enquiryPhone(object $contact, array $collected): ?string
+    {
+        return $contact->phone_e164 ? (string) $contact->phone_e164 : WhatsAppConfig::e164((string) ($collected['phone'] ?? ''));
+    }
+
+    /** Checks beyond the pattern: real calendar dates in the supported years, and emails that fit the column. */
+    public static function validValue(string $key, string $value): bool
+    {
+        return match ($key) {
+            'birth_date', 'preferred_date' => checkdate((int) substr($value, 5, 2), (int) substr($value, 8, 2), (int) substr($value, 0, 4))
+                && (int) substr($value, 0, 4) >= 1800 && (int) substr($value, 0, 4) <= 2399,
+            'email' => strlen($value) <= 190 && filter_var($value, FILTER_VALIDATE_EMAIL) !== false,
+            default => true,
+        };
     }
 
     private function flag(object $contact, string $why): void

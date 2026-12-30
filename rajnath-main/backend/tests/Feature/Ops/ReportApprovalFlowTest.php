@@ -40,9 +40,11 @@ class ReportApprovalFlowTest extends TestCase
 
         $staff = $this->makeStaff(['owner']);
         $this->asStaff($staff)->get(route('admin.ops.report', $j->ref))->assertOk()->assertSee(ReportJobs::NOTE_TITLE)->assertSee('Approve &amp; send', false);
-        $this->asStaff($staff)->post(route('admin.ops.report.save', $j->ref), ['action' => 'complete', 'sections' => [
-            ReportJobs::NOTE => 'Ravi ji, keep faith; Saturn supports you from March.', 'tenth' => str_repeat('Tenth house text. ', 20), 'strengths' => str_repeat('Strengths text. ', 20),
-        ]])->assertRedirect();
+        $sections = [ReportJobs::NOTE => 'Ravi ji, keep faith; Saturn supports you from March.', 'tenth' => str_repeat('Tenth house text. ', 20), 'strengths' => str_repeat('Strengths text. ', 20)];
+        // An AI-drafted report with empty sections is not sent by accident: staff must confirm it.
+        $this->asStaff($staff)->post(route('admin.ops.report.save', $j->ref), ['action' => 'complete', 'sections' => $sections])->assertSessionHasErrors('sections');
+        $this->assertDatabaseMissing('user_notifications', ['user_id' => $u->id, 'title' => 'Your report is ready']);
+        $this->asStaff($staff)->post(route('admin.ops.report.save', $j->ref), ['action' => 'complete', 'allow_empty' => '1', 'sections' => $sections])->assertRedirect();
 
         $this->assertDatabaseHas('user_notifications', ['user_id' => $u->id, 'title' => 'Your report is ready']);
         $this->assertSame('ready', Checkout::workStatus(DB::table('orders')->find($j->order_id))['state']);

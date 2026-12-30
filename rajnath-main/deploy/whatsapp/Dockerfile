@@ -1,10 +1,10 @@
 # WhatsApp Web sidecar (Admin › WhatsApp automation, QR-code mode). Internal only: no ports are published.
-FROM node:22-alpine
+FROM node:22.24-alpine
 WORKDIR /app
-RUN apk add --no-cache git
-# Add a package-lock.json next to package.json to pin exact versions; then `npm ci` is used.
-COPY deploy/whatsapp/package*.json ./
-RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi && npm cache clean --force
+# Exact versions from package-lock.json (integrity hashes checked by npm); install scripts are not run.
+# Update: change the version in package.json, run `npm install --package-lock-only`, commit both files.
+COPY deploy/whatsapp/package.json deploy/whatsapp/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY deploy/whatsapp/server.js ./
 RUN mkdir -p /data/auth && chown -R node:node /data
 USER node

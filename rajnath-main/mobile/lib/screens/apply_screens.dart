@@ -30,7 +30,7 @@ class _AstrologerApplicationScreenState extends State<AstrologerApplicationScree
 
   Future<void> _withdraw(Map a) async {
     if (!await confirm(context, 'Withdraw your application?', 'Our team will stop reviewing it. You can apply again later.', 'Withdraw')) return;
-    setState(() => _busy = true);
+    if (mounted) setState(() => _busy = true);
     try {
       await widget.state.api.post('/practitioner-applications/${a['ref']}/withdraw', {});
       if (!mounted) return;

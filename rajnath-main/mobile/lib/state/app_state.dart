@@ -9,14 +9,21 @@ import '../util/version.dart';
 /// App-wide session state. Signed-in user is loaded from /me using the stored token.
 class AppState extends ChangeNotifier {
   AppState(this.api) {
+    // The session ended on the server (expired, or signed out from another device): end it here too.
     api.onUnauthorized = () {
-      if (user != null) signOutLocal();
+      if (signedIn) unawaited(signOutLocal());
     };
   }
 
   final ApiClient api;
+
+  /// The signed-in customer from GET /me. Can be null while [signedIn] is true: the app started offline (or the
+  /// server was down) with a saved session, and the profile loads when the server answers again.
   Map<String, dynamic>? user;
   bool ready = false;
+
+  /// A saved session exists (bearer token in secure storage), even when [user] is not loaded yet.
+  bool _hasToken = false;
 
   /// Public GET /meta (push config, assistant flag). Null until loaded.
   Map<String, dynamic>? meta;
@@ -26,6 +33,11 @@ class AppState extends ChangeNotifier {
 
   /// Runs before the bearer token is revoked on sign-out (e.g. DELETE /push-tokens).
   Future<void> Function()? beforeSignOut;
+
+  /// Run after every local end of the session: sign-out, a 401 from the server, account deletion. Used to
+  /// forget this phone's push token and to close screens that show the previous account's data.
+  final List<FutureOr<void> Function()> _signedOutListeners = [];
+  void addSignedOutListener(FutureOr<void> Function() f) => _signedOutListeners.add(f);
 
   bool get assistantEnabled => (meta?['assistant'] as Map?)?['enabled'] != false && featureOn('assistant');
 
@@ -67,7 +79,10 @@ class AppState extends ChangeNotifier {
   /// Support numbers for app users (Admin › Mobile app), each may be null.
   Map get support => (_app['support'] as Map?) ?? const {};
 
-  bool get signedIn => user != null;
+  bool get signedIn => user != null || _hasToken;
+
+  /// Maintenance or a required update blocks the whole app, signed in or not.
+  bool get gateActive => maintenanceMessage != null || updateRequired;
 
   /// Display names for the languages the server knows (config/locales.php).
   static const localeNames = {
@@ -89,28 +104,75 @@ class AppState extends ChangeNotifier {
   bool get multilingual => enabledLocales.length > 1;
 
   Future<void> bootstrap() async {
-    final saved = await api.savedLocale();
-    if (saved != null && localeNames.containsKey(saved)) {
-      api.locale = locale = saved;
-      await I18n.useCached(saved); // the last language shows at once, even offline
-    }
-    if (await api.token() != null) {
-      try {
-        user = (await api.get('/me'))['data'] as Map<String, dynamic>;
-        if (locale == null && localeNames.containsKey(user?['locale'])) {
-          api.locale = locale = '${user!['locale']}';
-          await I18n.useCached(locale!);
-        }
-      } on ApiException catch (e) {
-        if (e.status == 401) await api.clearToken();
+    // Whatever fails here (storage, an unexpected answer), the splash screen must give way to the app.
+    try {
+      final saved = await api.savedLocale();
+      if (saved != null && localeNames.containsKey(saved)) {
+        api.locale = locale = saved;
+        await I18n.useCached(saved); // the last language shows at once, even offline
       }
+      _hasToken = await api.token() != null;
+      if (_hasToken) await _loadMe();
+    } catch (e, s) {
+      FlutterError.reportError(FlutterErrorDetails(exception: e, stack: s, library: 'bootstrap'));
+    } finally {
+      ready = true;
+      notifyListeners();
     }
-    ready = true;
-    notifyListeners();
     unawaited(_refreshStrings());
     if (signedIn) unawaited(refreshUnread());
     // Admin › Mobile app settings (maintenance, update, banner, sections) apply as soon as they arrive.
     if (meta == null) unawaited(loadMeta());
+  }
+
+  /// GET /me for the saved session. 401 ends the session; offline or a server problem keeps it (the customer stays
+  /// signed in) and tries again later, and on the next resume.
+  Future<void> _loadMe() async {
+    _meRetry?.cancel();
+    try {
+      final d = (await api.get('/me'))['data'];
+      if (d is! Map) throw ApiException('Unexpected answer from the server.');
+      user = d.cast<String, dynamic>();
+      _meAttempts = 0;
+      if (locale == null && localeNames.containsKey(user?['locale'])) {
+        api.locale = locale = '${user!['locale']}';
+        await I18n.useCached(locale!);
+      }
+    } on ApiException catch (e) {
+      if (e.status == 401) {
+        await api.clearToken();
+        _hasToken = false;
+        user = null;
+      } else if (_hasToken) {
+        final wait = Duration(seconds: (15 << _meAttempts.clamp(0, 4)).clamp(15, 300));
+        _meAttempts++;
+        _meRetry = Timer(wait, () => unawaited(_retryMe()));
+      }
+    }
+  }
+
+  Timer? _meRetry;
+  int _meAttempts = 0;
+
+  Future<void> _retryMe() async {
+    if (!_hasToken || user != null) return;
+    await _loadMe();
+    notifyListeners();
+    if (user != null) unawaited(refreshUnread());
+  }
+
+  /// The app came back to the foreground: Admin › Mobile app may have switched on maintenance or raised the
+  /// minimum version meanwhile, and a profile that could not load offline may load now.
+  Future<void> onResume() async {
+    await loadMeta();
+    if (_hasToken && user == null) await _retryMe();
+  }
+
+  @override
+  void dispose() {
+    _meRetry?.cancel();
+    _stringsTimer?.cancel();
+    super.dispose();
   }
 
   Future<Map<String, dynamic>?> loadMeta() async {
@@ -143,6 +205,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> completeSignIn(String token, Map<String, dynamic> u) async {
     await api.saveToken(token);
+    _hasToken = true;
     user = u;
     notifyListeners();
     unawaited(refreshUnread());
@@ -203,9 +266,16 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOutLocal() async {
-    await api.clearToken();
+    _meRetry?.cancel();
+    _hasToken = false;
     user = null;
     unread = 0;
+    await api.clearToken();
+    for (final f in List.of(_signedOutListeners)) {
+      try {
+        await f();
+      } catch (_) {/* never block sign-out */}
+    }
     notifyListeners();
   }
 }

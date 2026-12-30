@@ -125,7 +125,7 @@ class _WalletScreenState extends State<WalletScreen> {
                               padding: const EdgeInsets.all(12),
                               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                                 if (_busyId == p['id'])
-                                  const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, semanticsLabel: 'Working'))
+                                  SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, semanticsLabel: tr('Working')))
                                 else
                                   Text(tr(formatPaise((p['amount_minor'] as num?)?.toInt() ?? 0)), style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600)),
                                 if (((p['bonus_minor'] as num?) ?? 0) > 0)

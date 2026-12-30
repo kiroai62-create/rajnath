@@ -32,6 +32,27 @@ static void fail(const char *msg) {
 
 static double norm(double x) { x = fmod(x, 360.0); return x < 0 ? x + 360.0 : x; }
 
+/* Input bounds. Julian days are limited to about 3000 BCE .. 3000 CE (the range the Moshier fallback
+ * covers; the bundled Swiss files cover 1800-2400 CE). This also keeps every scan loop finite: far
+ * outside it, t + step == t and a loop like `for (t = from; t < to; t += step)` would never end. */
+#define JD_MIN 625000.5
+#define JD_MAX 2818000.5
+
+/* Parses a number; NaN, infinity, empty strings and trailing garbage are rejected. */
+static double num_arg(const char *s) {
+    char *end;
+    double v = strtod(s, &end);
+    if (end == s || *end != '\0' || !isfinite(v)) fail("invalid number");
+    return v;
+}
+static double jd_arg(const char *s) {
+    double v = num_arg(s);
+    if (!(v >= JD_MIN && v <= JD_MAX)) fail("date out of range");
+    return v;
+}
+/* Written as !(inside) so that NaN can never pass. */
+static int valid_lat_lon(double lat, double lon) { return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180; }
+
 /* Sidereal longitude and speed of a body; Ketu (id -1) = Rahu + 180. */
 static double lon_of(int ipl, double jd, double *speed) {
     double xx[6]; char serr[AS_MAXCH];
@@ -71,8 +92,8 @@ static double refine(int which, double a, double b, int ia) {
 
 static void cmd_chart(int argc, char **argv) {
     if (argc < 6) fail("usage: chart jd lat lon node");
-    double jd = atof(argv[2]), lat = atof(argv[3]), lon = atof(argv[4]);
-    if (!isfinite(jd) || lat < -90 || lat > 90 || lon < -180 || lon > 180) fail("invalid coordinates");
+    double jd = jd_arg(argv[2]), lat = num_arg(argv[3]), lon = num_arg(argv[4]);
+    if (!valid_lat_lon(lat, lon)) fail("invalid coordinates");
     g_node = strcmp(argv[5], "true") == 0 ? SE_TRUE_NODE : SE_MEAN_NODE;
     int ids[] = {SE_SUN, SE_MOON, SE_MARS, SE_MERCURY, SE_JUPITER, SE_VENUS, SE_SATURN, SE_MEAN_NODE, -1, SE_URANUS, SE_NEPTUNE, SE_PLUTO};
     const char *names[] = {"sun", "moon", "mars", "mercury", "jupiter", "venus", "saturn", "rahu", "ketu", "uranus", "neptune", "pluto"};
@@ -98,9 +119,9 @@ static void print_event(const char *name, int ipl, int rsmi, double jd, double *
 
 static void cmd_rise(int argc, char **argv) {
     if (argc < 5) fail("usage: rise jd lat lon");
-    double jd = atof(argv[2]);
-    double geo[3] = {atof(argv[4]), atof(argv[3]), 0};
-    if (geo[1] < -90 || geo[1] > 90 || geo[0] < -180 || geo[0] > 180) fail("invalid coordinates");
+    double jd = jd_arg(argv[2]);
+    double geo[3] = {num_arg(argv[4]), num_arg(argv[3]), 0};
+    if (!valid_lat_lon(geo[1], geo[0])) fail("invalid coordinates");
     int first = 1;
     printf("{\"ok\":true,");
     print_event("sunrise", SE_SUN, SE_CALC_RISE, jd, geo, &first);
@@ -112,7 +133,7 @@ static void cmd_rise(int argc, char **argv) {
 
 static void cmd_panchang(int argc, char **argv) {
     if (argc < 4) fail("usage: panchang from to");
-    double from = atof(argv[2]), to = atof(argv[3]);
+    double from = jd_arg(argv[2]), to = jd_arg(argv[3]);
     if (!(to > from) || to - from > 3) fail("invalid window");
     printf("{\"ok\":true,\"at\":{");
     for (int w = 0; w < 5; w++) printf("%s\"%s\":%d", w ? "," : "", ANGA[w], idx_at(w, from));
@@ -247,24 +268,24 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[1], "panchang") == 0) cmd_panchang(argc, argv);
     else if (strcmp(argv[1], "cross") == 0) {
         if (argc < 6) fail("usage: cross planet target from to");
-        double from = atof(argv[4]), to = atof(argv[5]);
+        double from = jd_arg(argv[4]), to = jd_arg(argv[5]);
         if (!(to > from) || to - from > 40000) fail("invalid window");
-        crossings(planet_id(argv[2]), norm(atof(argv[3])), from, to, 0);
+        crossings(planet_id(argv[2]), norm(num_arg(argv[3])), from, to, 0);
     } else if (strcmp(argv[1], "signs") == 0) {
         if (argc < 5) fail("usage: signs planet from to");
-        double from = atof(argv[3]), to = atof(argv[4]);
+        double from = jd_arg(argv[3]), to = jd_arg(argv[4]);
         if (!(to > from) || to - from > 40000) fail("invalid window");
         crossings(planet_id(argv[2]), 0, from, to, 1);
     } else if (strcmp(argv[1], "lunations") == 0) {
         if (argc < 4) fail("usage: lunations from to");
-        double from = atof(argv[2]), to = atof(argv[3]);
+        double from = jd_arg(argv[2]), to = jd_arg(argv[3]);
         if (!(to > from) || to - from > 1200) fail("invalid window");
         cmd_lunations(from, to);
     } else if (strcmp(argv[1], "stations") == 0) {
         if (argc < 5) fail("usage: stations planet from to");
         int ipl = planet_id(argv[2]);
         if (ipl != SE_MERCURY && ipl != SE_VENUS && ipl != SE_MARS && ipl != SE_JUPITER && ipl != SE_SATURN) fail("stations: planet must be mercury, venus, mars, jupiter or saturn");
-        double from = atof(argv[3]), to = atof(argv[4]);
+        double from = jd_arg(argv[3]), to = jd_arg(argv[4]);
         if (!(to > from) || to - from > 1200) fail("invalid window");
         cmd_stations(ipl, from, to);
     } else fail("unknown command");

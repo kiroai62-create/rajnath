@@ -5,8 +5,8 @@ namespace App\Http\Controllers\Api\V1;
 use App\Domain\Booking\Slots;
 use App\Domain\Ledger\Ledger;
 use App\Domain\Payments\Checkout;
-use App\Domain\Payments\PaymentPlan;
 use App\Domain\Payments\Coupons;
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Payments\Razorpay;
 use App\Domain\Payments\ServiceDetails;
 use App\Domain\Practitioners\Practitioners;
@@ -19,6 +19,7 @@ use App\Models\OfferingVariant;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -28,9 +29,13 @@ class CommerceController extends Controller
 {
     public function __construct(private Checkout $checkout, private Razorpay $rzp) {}
 
-    public static function order(object $o): array
+    /**
+     * @param  array<string, mixed>|null  $preloaded  from preloadOrders() when listing many orders
+     */
+    public static function order(object $o, ?array $preloaded = null): array
     {
         $snap = json_decode($o->snapshot, true) ?: [];
+        $review = $preloaded !== null ? ($preloaded['reviews'][$o->id] ?? null) : DB::table('reviews')->where('order_id', $o->id)->first(['ref', 'status']);
 
         return ['ref' => $o->ref, 'kind' => $o->kind, 'status' => $o->status, 'label' => Checkout::label($o->kind, $snap),
             'subtotal_minor' => (int) $o->subtotal_minor, 'list_minor' => (int) ($o->list_minor ?? $o->subtotal_minor), 'discount_minor' => (int) ($o->discount_minor ?? 0),
@@ -42,11 +47,27 @@ class CommerceController extends Controller
             'balance_paid_at' => self::iso($o->balance_paid_at ?? null), 'plan_note' => PaymentPlan::describe($o),
             'appointment_at' => self::iso($o->appointment_at ?? null), 'appointment_note' => $o->appointment_note ?? null,
             // {state: waiting|working|review|ready|scheduled|done, label} where the work of the order stands
-            'work' => ($w = Checkout::workStatus($o)) ? ['state' => $w['state'], 'label' => $w['label']] : null,
-            'next' => in_array($o->status, ['paid', 'partially_refunded'], true) ? Checkout::next($o) : null,
-            'invoices' => DocumentApiController::invoicesFor($o),
+            'work' => ($w = Checkout::workStatus($o, $preloaded['work'] ?? null)) ? ['state' => $w['state'], 'label' => $w['label']] : null,
+            'next' => in_array($o->status, ['paid', 'partially_refunded'], true) ? Checkout::next($o, $preloaded['work'] ?? null) : null,
+            'invoices' => DocumentApiController::invoicesFor($o, $preloaded !== null ? ($preloaded['invoices'][$o->id] ?? collect()) : null),
             // the customer's review of this order, if any: {ref, status}
-            'review' => ($rv = DB::table('reviews')->where('order_id', $o->id)->first(['ref', 'status'])) ? ['ref' => $rv->ref, 'status' => $rv->status] : null];
+            'review' => $review ? ['ref' => $review->ref, 'status' => $review->status] : null];
+    }
+
+    /**
+     * Everything order() reads for a list of orders, in a fixed number of queries.
+     *
+     * @return array{work: array<string, array<int, object>>, invoices: array<int, Collection>, reviews: array<int, object>}
+     */
+    public static function preloadOrders(Collection $orders): array
+    {
+        $ids = $orders->pluck('id')->all() ?: [0];
+
+        return [
+            'work' => Checkout::preloadWork($orders),
+            'invoices' => DB::table('invoices')->whereIn('order_id', $ids)->orderBy('id')->get()->groupBy('order_id')->all(),
+            'reviews' => DB::table('reviews')->whereIn('order_id', $ids)->orderBy('id')->get(['order_id', 'ref', 'status'])->groupBy('order_id')->map(fn ($r) => $r->first())->all(),
+        ];
     }
 
     public static function iso(?string $t): ?string
@@ -101,6 +122,10 @@ class CommerceController extends Controller
         $extra = [];
         // App 1.9+: the details come with the order (palm photos as multipart), so nothing is asked after paying.
         if (($kind = ServiceDetails::kind($v)) && $request->boolean('with_details')) {
+            // A repeated submit returns its order, and the unpaid-orders limit is checked, before any photo is stored.
+            if ($existing = $this->checkout->precheck($request->user(), $d['key'])) {
+                return response()->json($this->payload($this->checkout->checkoutPayload($existing), $request));
+            }
             if ($kind === 'puja') {
                 $request->merge(['devotees' => array_values(array_filter((array) $request->input('devotees', []), fn ($x) => is_array($x) && trim((string) ($x['name'] ?? '')) !== ''))]);
             }
@@ -129,8 +154,8 @@ class CommerceController extends Controller
         $d = $request->validate(['variant' => ['required', 'string', 'size:26'], 'start' => ['required', 'string', 'regex:/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/'], 'practitioner' => ['nullable', 'string', 'size:26'],
             'birth_profile' => ['nullable', 'string', 'size:26'], 'topic' => ['nullable', 'string', 'max:1000'], 'use_wallet' => ['nullable', 'boolean'], 'key' => ['required', 'string', 'max:64'], 'coupon' => ['nullable', 'string', 'max:32']]);
         $v = $this->variant($d['variant']);
-        $o = DB::table('offerings')->find($v->offering_id);
-        if (! $o || $o->status !== 'active' || ! $v->active) {
+        $o = Offering::find($v->offering_id);
+        if (! $o || ! Checkout::sellable($o, $v)) {
             throw ValidationException::withMessages(['variant' => 'This option is not available.']);
         }
         $bp = ! empty($d['birth_profile']) ? BirthProfile::where('user_id', $request->user()->id)->where('ref', $d['birth_profile'])->value('id') : null;
@@ -179,7 +204,7 @@ class CommerceController extends Controller
         if (! empty($d['variant'])) {
             $v = $this->variant($d['variant']);
             $o = Offering::with('family')->find($v->offering_id);
-            if (! $o || $o->status !== 'active' || ! $v->active || ! $v->price_minor) {
+            if (! $o || ! Checkout::sellable($o, $v)) {
                 throw ValidationException::withMessages(['variant' => 'This option is not available.']);
             }
             [$scope, $amount] = [$o->family->code, (int) $v->price_minor];
@@ -207,7 +232,10 @@ class CommerceController extends Controller
 
     public function orders(Request $request): JsonResponse
     {
-        return response()->json(['data' => DB::table('orders')->where('user_id', $request->user()->id)->orderByDesc('id')->limit(100)->get()->map(fn ($o) => self::order($o))]);
+        $orders = DB::table('orders')->where('user_id', $request->user()->id)->orderByDesc('id')->limit(100)->get();
+        $preloaded = self::preloadOrders($orders);
+
+        return response()->json(['data' => $orders->map(fn ($o) => self::order($o, $preloaded))]);
     }
 
     public function show(Request $request, string $ref): JsonResponse
@@ -274,6 +302,9 @@ class CommerceController extends Controller
     public function cancel(Request $request, string $ref): JsonResponse
     {
         $o = $this->mine($request, $ref);
+        if (Checkout::paymentInProgress($o)) {
+            return AuthController::error('payment_in_progress', 'Your payment is being confirmed; please wait a few minutes.', 409);
+        }
         $this->checkout->cancel($o);
 
         return response()->json(['data' => self::order(DB::table('orders')->find($o->id))]);

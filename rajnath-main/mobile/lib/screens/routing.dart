@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../payments/checkout.dart';
 import '../state/app_state.dart';
+import '../util/i18n.dart';
 import '../widgets/common.dart';
 import 'activity_screens.dart';
 import 'call_screen.dart';
@@ -23,11 +25,13 @@ Widget? screenForNext(AppState state, Map order) {
 }
 
 /// After a paid order: open the next step if there is one, otherwise confirm and go back.
+/// Does nothing unless the server reported the order as paid, so an unpaid order is never called confirmed.
 Future<void> afterPurchase(BuildContext context, AppState state, Map order, {bool replace = false}) async {
+  if (!isPaidLike(order)) return;
   final nav = Navigator.of(context);
   final next = screenForNext(state, order);
   if (next == null) {
-    showSnack(context, 'Thank you — your order ${order['label'] ?? ''} is confirmed.'.replaceAll('  ', ' '));
+    showSnack(context, tr('Thank you — your order {0} is confirmed.', [order['label'] ?? '']).replaceAll('  ', ' '));
     if (replace && nav.canPop()) nav.pop();
     return;
   }

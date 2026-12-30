@@ -9,7 +9,6 @@ use App\Http\Controllers\Controller;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -57,7 +56,9 @@ class AuthController extends Controller
 
         return response()->json([
             'challenge' => $ref, 'channel' => $c->channel, 'sent_to' => $this->otp->maskedDestination($ref),
-            'is_new_account' => ! $this->auth->findByContact($c->channel, Crypt::decryptString($c->destination)),
+            // Always true so the start answer never reveals whether an account exists: the app then shows the name
+            // and terms fields to everyone. Existing customers' name and terms answers are ignored on verify.
+            'is_new_account' => true,
             'expires_in' => OtpService::TTL_MINUTES * 60, 'resend_in' => OtpService::RESEND_SECONDS,
         ], 201);
     }
@@ -101,7 +102,10 @@ class AuthController extends Controller
 
     public function logout(Request $request, AuditLogger $audit): JsonResponse
     {
-        $request->user()->currentAccessToken()->delete();
+        $token = $request->user()->currentAccessToken();
+        // This device stops receiving notices (push tokens it registered, and older ones not tied to a sign-in).
+        NotificationController::forgetPushTokens($request->user()->id, [$token->id], includeUnlinked: true);
+        $token->delete();
         $audit->record('customer.logout', $request->user(), ['via' => 'api'], $request->user());
 
         return response()->json(null, 204);

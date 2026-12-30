@@ -6,18 +6,17 @@
             <form method="POST" action="{{ route('account.verify') }}" class="mt-6 space-y-4" novalidate>
                 @csrf
                 <x-field name="code" label="6-digit code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus />
-                @if ($isNew)
-                    <div class="rounded-2xl bg-ivory-100 p-4">
-                        <p class="text-sm font-medium">New here? Tell us your name.</p>
-                        <div class="mt-3"><x-field name="name" label="Your name" autocomplete="name" /></div>
-                        <label class="mt-3 flex items-start gap-2 text-sm">
-                            <input type="checkbox" name="terms" value="1" class="mt-1 size-4 accent-ink-900" @checked(old('terms')) @error('terms') aria-invalid="true" aria-describedby="terms-error" @enderror>
-                            <span>I accept the <a href="{{ route('terms') }}">Terms of use</a> and <a href="{{ route('privacy') }}">Privacy policy</a>.</span>
-                        </label>
-                        @error('terms')<p id="terms-error" class="field-error">{{ $message }}</p>@enderror
-                    </div>
-                @endif
-                <button class="btn-primary w-full">{{ $isNew ? 'Create account' : 'Sign in' }}</button>
+                {{-- Shown to everyone, so this page never reveals whether an account exists. Only needed for a new account. --}}
+                <div class="rounded-2xl bg-ivory-100 p-4">
+                    <p class="text-sm font-medium">New here? Tell us your name and accept the terms. Not needed if you already have an account.</p>
+                    <div class="mt-3"><x-field name="name" label="Your name" autocomplete="name" /></div>
+                    <label class="mt-3 flex items-start gap-2 text-sm">
+                        <input type="checkbox" name="terms" value="1" class="mt-1 size-4 accent-ink-900" @checked(old('terms')) @error('terms') aria-invalid="true" aria-describedby="terms-error" @enderror>
+                        <span>I accept the <a href="{{ route('terms') }}">Terms of use</a> and <a href="{{ route('privacy') }}">Privacy policy</a>.</span>
+                    </label>
+                    @error('terms')<p id="terms-error" class="field-error">{{ $message }}</p>@enderror
+                </div>
+                <button class="btn-primary w-full">Continue</button>
             </form>
             <div class="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm">
                 <form method="POST" action="{{ route('account.verify.resend') }}" x-data="countdown" data-seconds="{{ $resendIn }}">

@@ -33,6 +33,11 @@ class BootstrapOwner extends Command
 
             return self::FAILURE;
         }
+        if (User::where('email', $email)->exists()) {
+            $this->error('This email already has an account. Use an email of its own for the owner (invitations never take over an existing account).');
+
+            return self::FAILURE;
+        }
         [$invitation, $token] = $invitations->create($email, $this->argument('name'), ['owner'], null, 30);
         $this->line('One-time owner setup link (expires in 30 minutes, shown once):');
         $this->line(url('/staff/invitation/'.$token));

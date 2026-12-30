@@ -10,11 +10,15 @@ use Illuminate\Support\Facades\DB;
 /**
  * Owner-editable settings. Secret values are encrypted at rest with the application key,
  * never returned to views in clear text (use masked()), and every change is audited without
- * the value itself.
+ * the value itself. The shared cache (database or Redis) holds secret values still encrypted;
+ * they are decrypted in this PHP process only.
  */
 class SettingsRepository
 {
-    private const CACHE_KEY = 'arj.settings.v1';
+    private const CACHE_KEY = 'arj.settings.v2';
+
+    /** @var array<string, array{0: string, 1: mixed}> secret key => [ciphertext, decoded value], for this process */
+    private static array $plain = [];
 
     public function get(string $key, mixed $default = null): mixed
     {
@@ -64,15 +68,29 @@ class SettingsRepository
 
     public function all(): array
     {
-        return Cache::remember(self::CACHE_KEY, 300, function () {
+        $rows = Cache::remember(self::CACHE_KEY, 300, function () {
             $out = [];
-            foreach (DB::table('settings')->get() as $row) {
-                $raw = $row->is_secret ? Crypt::decryptString($row->value) : $row->value;
-                $out[$row->key] = json_decode($raw, true);
+            foreach (DB::table('settings')->get(['key', 'value', 'is_secret']) as $row) {
+                // Secrets stay encrypted in the cache; plain values are decoded once.
+                $out[$row->key] = $row->is_secret ? ['s' => true, 'v' => (string) $row->value] : ['s' => false, 'v' => json_decode((string) $row->value, true)];
             }
 
             return $out;
         });
+        $all = [];
+        foreach ($rows as $key => $row) {
+            if (! $row['s']) {
+                $all[$key] = $row['v'];
+
+                continue;
+            }
+            if ((self::$plain[$key][0] ?? null) !== $row['v']) {
+                self::$plain[$key] = [$row['v'], json_decode(Crypt::decryptString($row['v']), true)];
+            }
+            $all[$key] = self::$plain[$key][1];
+        }
+
+        return $all;
     }
 
     /** @return list<string> keys of settings that are not secret (safe to hand to every view) */

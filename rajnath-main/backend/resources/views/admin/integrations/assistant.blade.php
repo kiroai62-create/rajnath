@@ -269,7 +269,7 @@
         <div id="knowledge" data-panel="knowledge" role="tabpanel" aria-labelledby="tab-knowledge" class="grid gap-6 xl:grid-cols-2">
             <section class="card min-w-0 p-5" aria-labelledby="kn-h">
                 <h2 id="kn-h" class="text-lg">Knowledge notes</h2>
-                <p class="text-sm text-ink-600">Facts the assistant may use: office timings, how puja is performed, language options, delivery areas… Do not add customer data.</p>
+                <p class="text-sm text-ink-600">Facts the assistant may use and may repeat word for word to any visitor (they are public): office timings, how puja is performed, language options, delivery areas… Never add customer data, private notes or prices you have not published.</p>
                 <form method="POST" action="{{ route('admin.assistant.knowledge') }}" class="mt-4 space-y-3">
                     @csrf
                     <x-field name="title" label="Title" />

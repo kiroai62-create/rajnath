@@ -10,7 +10,8 @@
 //   POST /logout   unlink the number (a new QR code appears)
 //   POST /restart  reconnect
 //
-// Environment: SIDECAR_SECRET (required), WEBHOOK_URL (required), PORT (3000), AUTH_DIR (/data/auth).
+// Environment: SIDECAR_SECRET (required), WEBHOOK_URL (required), PORT (3000), AUTH_DIR (/data/auth),
+//              WEBHOOK_CONCURRENCY (3: most chats waiting on the website at the same time).
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -70,10 +71,27 @@ async function notifyLaravel(payload, timeoutMs = 15000) {
   }
 }
 
+// The website writes the AI reply inside the webhook request (up to ~110 s), which holds one PHP worker.
+// Chats are answered one message at a time each, and at most this many chats wait on the website at
+// once, so a burst of messages cannot take every PHP worker (the others keep serving the website).
+const MAX_PARALLEL_REPLIES = Math.max(1, Number(process.env.WEBHOOK_CONCURRENCY || 3));
+let activeReplies = 0;
+const replyWaiters = [];
+async function withReplySlot(fn) {
+  if (activeReplies < MAX_PARALLEL_REPLIES) activeReplies++;
+  else await new Promise((resolve) => replyWaiters.push(resolve)); // the slot is handed over by the finisher
+  try {
+    return await fn();
+  } finally {
+    const next = replyWaiters.shift();
+    if (next) next(); else activeReplies--;
+  }
+}
+
 /** One incoming message: ask the website for the reply and send it with "typing…". */
 async function handleIncoming(jid, payload) {
   webhook.received++;
-  const answer = await notifyLaravel(payload, 110000);
+  const answer = await withReplySlot(() => notifyLaravel(payload, 110000));
   if (answer === null) {
     // The website did not answer: a polite holding reply (at most every 30 minutes per chat), so nobody is ignored.
     const last = fallbackSentAt.get(jid) || 0;

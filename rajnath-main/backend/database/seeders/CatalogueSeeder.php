@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Offering;
 use App\Models\ServiceFamily;
+use App\Support\Settings\SettingsRepository;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -226,10 +227,15 @@ class CatalogueSeeder extends Seeder
         }
     }
 
+    /** Settings key: offering id => variant names this seeder has already added once. */
+    public const SEEDED_VARIANTS = 'catalogue.seeded_variants';
+
     /**
-     * Adds variants missing (by name) from an existing offering, so catalogue additions reach
-     * databases seeded earlier. $rename maps an old variant name to a new one when the old
-     * variant is otherwise unchanged; prices and owner-added variants are left alone.
+     * Adds variants missing (by name) from an existing offering, so catalogue additions reach databases seeded
+     * earlier. Each seeded name is added only once (remembered in SEEDED_VARIANTS): a variant the owner renamed or
+     * removed afterwards is never added back on the next deploy. Variants added here start switched off (no price
+     * yet), so nothing new appears on the site until the owner prices and activates it. $rename maps an old variant
+     * name to a new one when the old variant is otherwise unchanged; prices and owner-added variants are left alone.
      */
     private function ensureVariants(string $slug, array $variants, array $rename = []): void
     {
@@ -237,17 +243,26 @@ class CatalogueSeeder extends Seeder
         if (! $o) {
             return;
         }
+        $settings = app(SettingsRepository::class);
+        $seeded = (array) ($settings->get(self::SEEDED_VARIANTS) ?? []);
+        $known = array_values((array) ($seeded[(string) $o->id] ?? []));
         foreach ($rename as $old => $new) {
-            if (! $o->variants()->where('name', $new)->exists()) {
+            if (! in_array($new, $known, true) && ! $o->variants()->where('name', $new)->exists()) {
                 $target = collect($variants)->firstWhere('name', $new);
                 $o->variants()->where('name', $old)->update(['name' => $new, 'participants' => $target['participants'] ?? 1]);
             }
         }
         $sort = (int) $o->variants()->max('sort');
         foreach ($variants as $v) {
-            if (! $o->variants()->where('name', $v['name'])->exists()) {
-                $o->variants()->create($v + ['sort' => ++$sort, 'participants' => $v['participants'] ?? 1]);
+            if (in_array($v['name'], $known, true) || $o->variants()->where('name', $v['name'])->exists()) {
+                continue;
             }
+            $o->variants()->create(['active' => false] + $v + ['sort' => ++$sort, 'participants' => $v['participants'] ?? 1]);
+        }
+        $names = array_values(array_unique([...$known, ...array_column($variants, 'name')]));
+        if ($names !== $known) {
+            $seeded[(string) $o->id] = $names;
+            $settings->set(self::SEEDED_VARIANTS, $seeded, group: 'catalogue');
         }
     }
 

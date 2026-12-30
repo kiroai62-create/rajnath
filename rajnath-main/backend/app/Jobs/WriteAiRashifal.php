@@ -17,18 +17,27 @@ class WriteAiRashifal implements ShouldQueue
 
     public int $tries = 1;
 
-    public int $timeout = 300;
+    /** One AI call per run (up to 180 s per request, two attempts, several providers) fits easily. */
+    public int $timeout = 900;
 
-    public function __construct(public int $round = 1) {}
+    public function __construct(public int $round = 1)
+    {
+        $this->onQueue('ai');
+    }
 
     public function handle(RashifalWriter $writer): void
     {
         if (! $writer->enabled()) {
             return;
         }
-        $written = $writer->ensureCurrent(null, 2);
-        if ($written > 0 && $this->round < 40) {
+        $written = $writer->ensureCurrent(null, 1, microtime(true) + $this->timeout - 120);
+        if ($this->round >= 40) {
+            return;
+        }
+        if ($written > 0) {
             self::dispatch($this->round + 1);
+        } elseif ($writer->skippedBusy) {
+            self::dispatch($this->round + 1)->delay(now()->addMinutes(5));   // the hourly run is writing; look again later
         }
     }
 }

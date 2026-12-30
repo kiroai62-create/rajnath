@@ -36,7 +36,7 @@ class PlayReviewerTest extends TestCase
         $login = app(PlayReviewer::class)->setUp();
         $this->assertMatchesRegularExpression('/^\d{6}$/', $login['code']);
 
-        $this->postJson('/api/v1/auth/otp/start', ['identifier' => PlayReviewer::EMAIL])->assertCreated()->assertJsonPath('is_new_account', false);
+        $this->postJson('/api/v1/auth/otp/start', ['identifier' => PlayReviewer::EMAIL])->assertCreated()->assertJsonPath('is_new_account', true);   // always true: no account enumeration
         $token = $this->appSignIn($login['code'])->assertOk()->json('token');
         Mail::assertNotSent(OtpMail::class);
 

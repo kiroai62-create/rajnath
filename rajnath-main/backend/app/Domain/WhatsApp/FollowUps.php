@@ -3,6 +3,7 @@
 namespace App\Domain\WhatsApp;
 
 use App\Models\Enquiry;
+use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -21,11 +22,19 @@ class FollowUps
         return $this->cfg->mode() !== 'off' && $this->cfg->followUpsEnabled() && $this->gateway->available();
     }
 
-    /** After a new enquiry from the website or app: thank the customer and ask for missing details. */
+    /**
+     * After a new enquiry from the website or app: thank the customer and ask for missing details.
+     * Sent only to the enquiring customer's own verified mobile number (the phone field of the form is free
+     * text, so a typed number never receives a message). A chat our team paused stays paused.
+     */
     public function enquiry(Enquiry $e): void
     {
         try {
             if (! $this->on() || ! $e->user_id || ! WhatsAppGateway::consented((int) $e->user_id)) {
+                return;
+            }
+            $user = User::find($e->user_id);
+            if (! $user || ! $user->phone_verified_at || ! $user->phone_e164 || $user->phone_e164 !== $e->phone_e164) {
                 return;
             }
             $fields = [];
@@ -38,18 +47,28 @@ class FollowUps
                 $fields[] = 'question';
             }
             $service = $e->offering?->t('en')?->title ?? 'your enquiry';
-            $contact = $this->inbox->contact($e->phone_e164, $e->name);
+            $name = self::safeName((string) $e->name);
+            $contact = $this->inbox->contact($user->phone_e164, $name);
             if ($fields) {
                 DB::table('whatsapp_contacts')->where('id', $contact->id)->update([
                     'pending' => json_encode(['type' => 'enquiry', 'ref' => $e->ref, 'label' => 'the enquiry about '.$service, 'fields' => $fields]),
-                    'collected' => null, 'bot_paused' => false, 'updated_at' => now(),
+                    'collected' => null, 'updated_at' => now(),
                 ]);
             }
             $ask = $fields ? "\n\nTo help Acharya Ji's team prepare, please reply here with your ".implode(', ', array_map(fn ($f) => WhatsAppBot::FIELD_LABELS[$f], $fields)).'.' : '';
-            $this->gateway->send($e->phone_e164, "Namaste {$e->name} 🙏\nWe received your enquiry about *{$service}* (ref ".substr($e->ref, -8).'). Our team will contact you within one working day.'.$ask, 'system', true, 'followup_enquiry');
+            $this->gateway->send($user->phone_e164, 'Namaste'.($name !== '' ? ' '.$name : '')." 🙏\nWe received your enquiry about *{$service}* (ref ".substr($e->ref, -8).'). Our team will contact you within one working day.'.$ask, 'system', true, 'followup_enquiry');
         } catch (Throwable $ex) {
             report($ex);
         }
+    }
+
+    /** A name typed by the customer, safe to put in a message from our number: no links, no markup, 40 characters. */
+    public static function safeName(string $name): string
+    {
+        $name = preg_replace('~(https?://|www\.)\S*|\S+\.[a-z]{2,}\S*~iu', '', strip_tags($name));
+        $name = preg_replace('/[^\pL\pM\s.\'-]/u', '', (string) $name);
+
+        return mb_substr(trim(preg_replace('/\s+/u', ' ', (string) $name)), 0, 40);
     }
 
     /**
@@ -65,7 +84,7 @@ class FollowUps
         $contact = $this->inbox->contact($e->phone_e164, $e->name);
         DB::table('whatsapp_contacts')->where('id', $contact->id)->update([
             'pending' => json_encode(['type' => 'enquiry', 'ref' => $e->ref, 'label' => 'the '.$sourceLabel.' enquiry'.($service ? ' about '.$service : ''), 'fields' => ['question', 'preferred_date']]),
-            'collected' => json_encode(['name' => $e->name], JSON_UNESCAPED_UNICODE), 'bot_paused' => false, 'updated_at' => now(),
+            'collected' => json_encode(['name' => $e->name], JSON_UNESCAPED_UNICODE), 'updated_at' => now(),
         ]);
         $brand = config('brand')['brand.name'];
         $this->gateway->send($e->phone_e164, "Namaste {$e->name} 🙏\nThank you for your enquiry".($sourceLabel === 'Justdial' ? ' on Justdial' : '').($service ? " about *{$service}*" : '').". This is {$brand}'s assistant."
@@ -112,7 +131,7 @@ class FollowUps
             if (! Cache::add('wa.report_details.'.$j->id, 1, now()->addDays(4))) {
                 continue;
             }
-            $text = "Namaste 🙏 To start your report, please choose the birth details (date, time and place of birth): ".route('account.reports.show', $j->ref)
+            $text = 'Namaste 🙏 To start your report, please choose the birth details (date, time and place of birth): '.route('account.reports.show', $j->ref)
                 ."\nOr simply reply here with them and our team will add them for you.";
             if ($this->gateway->sendToUser((int) $j->user_id, $text, 'followup_report')) {
                 $contact = $this->inbox->contact((string) DB::table('users')->where('id', $j->user_id)->value('phone_e164'));

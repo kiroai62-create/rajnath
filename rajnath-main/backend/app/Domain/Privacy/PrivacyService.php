@@ -3,6 +3,7 @@
 namespace App\Domain\Privacy;
 
 use App\Domain\Palmistry\PalmReadings;
+use App\Domain\Payments\Checkout;
 use App\Domain\Reviews\Reviews;
 use App\Models\BirthProfile;
 use App\Models\ToolRun;
@@ -24,8 +25,9 @@ use Illuminate\Support\Str;
  *     report texts and delivery addresses stripped of personal content
  *   - orders, payments, refunds and ledger entries are KEPT (amounts and dates only) because tax and
  *     accounting law requires them; the details given at checkout are removed from the order snapshot.
- * Blocked while money or services are in progress, so nothing paid is lost. Work still waiting for the
- * customer (birth details, palm photos) and work for fully refunded orders does not block; it is cancelled.
+ * Blocked while money or services are in progress, so nothing paid is lost: that includes paid work still waiting
+ * for the customer (birth details, palm photos), which they must send, or ask support to cancel and refund, first.
+ * Only work for fully refunded orders (or with no payment) is cancelled by the deletion.
  * Backups: deleted data disappears from backups as they rotate (14 days, deploy/backup.sh).
  */
 class PrivacyService
@@ -87,6 +89,15 @@ class PrivacyService
         if ($open('report_jobs', ['completed', 'cancelled', 'awaiting_details']) || $open('palm_readings', ['completed', 'cancelled', 'awaiting_photos', 'needs_new_photos'])) {
             $r[] = 'A report you paid for is still being prepared.';
         }
+        // Paid work that waits for the customer would be lost without a refund.
+        $waiting = fn (string $table, array $states) => DB::table($table.' as w')->join('orders as o', 'o.id', '=', 'w.order_id')->where('w.user_id', $u->id)
+            ->whereIn('w.status', $states)->whereIn('o.status', ['paid', 'partially_refunded'])->exists();
+        if ($waiting('report_jobs', ['awaiting_details'])) {
+            $r[] = 'A report you paid for is waiting for your birth details. Send them, or ask support to cancel and refund it, before deleting your account.';
+        }
+        if ($waiting('palm_readings', ['awaiting_photos', 'needs_new_photos'])) {
+            $r[] = 'A palm reading you paid for is waiting for your palm photos. Upload them, or ask support to cancel and refund it, before deleting your account.';
+        }
         if (DB::table('shipments')->join('orders', 'orders.id', '=', 'shipments.order_id')->where('orders.user_id', $u->id)->whereIn('shipments.status', ['awaiting_dispatch', 'dispatched'])->exists()) {
             $r[] = 'A gem order is still being delivered.';
         }
@@ -108,6 +119,10 @@ class PrivacyService
     public function delete(User $u, ?User $by = null): object
     {
         $ref = (string) Str::ulid();
+        // Unpaid orders are cancelled first: their slots, stock and held wallet money are released.
+        foreach (DB::table('orders')->where('user_id', $u->id)->where('status', 'pending_payment')->get() as $pending) {
+            rescue(fn () => app(Checkout::class)->cancel($pending, 'privacy'), null, true);
+        }
         if ($b = $this->blockers($u)) {
             $open = DB::table('privacy_requests')->where('user_id', $u->id)->where('type', 'delete')->whereIn('case_status', ['open', 'in_progress'])->first();
             if ($open) {
@@ -124,7 +139,7 @@ class PrivacyService
         $phone = $u->phone_e164;
         $sameMobile = fn ($q) => $q->where('user_id', $u->id)->when($phone, fn ($q) => $q->orWhere('phone_e164', $phone));
         DB::transaction(function () use ($u, $sameMobile, &$steps) {
-            // Work still waiting for the customer, or for a refunded order, is never delivered now.
+            // Only work for refunded (or unpaid) orders gets here: paid work still waiting for the customer blocks deletion.
             DB::table('report_jobs')->where('user_id', $u->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()]);
             DB::table('palm_readings')->where('user_id', $u->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()]);
             DB::table('puja_bookings')->where('user_id', $u->id)->whereNotIn('status', ['completed', 'cancelled'])->update(['status' => 'cancelled', 'updated_at' => now()]);

@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
 import '../state/app_state.dart';
@@ -40,9 +39,10 @@ class AccountScreen extends StatelessWidget {
         ),
       );
     }
-    final u = state.user!;
+    // Null while the profile has not loaded yet (the app started offline with a saved session).
+    final u = state.user ?? const <String, dynamic>{};
     return ListView(padding: const EdgeInsets.all(16), children: [
-      Text(tr('Namaste, ${u['name']}'), style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
+      Text(u['name'] == null ? tr('Namaste 🙏') : tr('Namaste, {0}', [u['name']]), style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
       const SizedBox(height: 4),
       Text(tr([u['email'], u['phone']].whereType<String>().join(' · ')), style: const TextStyle(color: ArjColors.ink600)),
       const SizedBox(height: 16),
@@ -88,7 +88,7 @@ class AccountScreen extends StatelessWidget {
           leading: Icon(icon),
           title: Text(tr(title)),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (badge != null) Badge(label: Text(tr(badge), semanticsLabel: '$badge unread')),
+            if (badge != null) Badge(label: Text(tr(badge), semanticsLabel: tr('{0} unread', [badge]))),
             const SizedBox(width: 4),
             const Icon(Icons.chevron_right),
           ]),
@@ -115,7 +115,7 @@ class _BirthProfilesScreenState extends State<BirthProfilesScreen> {
         floatingActionButton: FloatingActionButton.extended(
           onPressed: () async {
             final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => AddBirthProfileScreen(state: widget.state)));
-            if (saved == true) setState(() => _v++);
+            if (saved == true && mounted) setState(() => _v++);
           },
           icon: const Icon(Icons.add),
           label: Text(tr('Add')),
@@ -145,9 +145,12 @@ class _BirthProfilesScreenState extends State<BirthProfilesScreen> {
                               TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Cancel'))),
                               TextButton(onPressed: () => Navigator.pop(context, true), child: Text(tr('Delete'))),
                             ]));
-                        if (ok == true) {
+                        if (ok != true) return;
+                        try {
                           await widget.state.api.delete('/birth-profiles/${p['ref']}');
                           await reload();
+                        } on ApiException catch (e) {
+                          if (context.mounted) showSnack(context, e.message);
                         }
                       },
                     ),
@@ -201,7 +204,7 @@ class _AddBirthProfileScreenState extends State<AddBirthProfileScreen> {
       if (r['notice'] != null) showSnack(context, '${r['notice']}');
       Navigator.of(context).pop(true);
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -237,6 +240,11 @@ class DevicesScreen extends StatefulWidget {
 class _DevicesScreenState extends State<DevicesScreen> {
   int _v = 0;
 
+  static String _lastUsed(Object? iso) {
+    final t = iso == null ? null : DateTime.tryParse('$iso');
+    return t == null ? tr('Not used yet') : tr('Last used {0}', [formatDateLocal(t.toLocal(), 'd MMM yyyy, h:mm a')]);
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(tr('Devices')), actions: [
@@ -253,12 +261,16 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 Card(
                   child: ListTile(
                     title: Text(tr('${d['name']}${d['current'] == true ? ' (this device)' : ''}')),
-                    subtitle: Text(tr(d['last_used_at'] != null ? 'Last used ${DateFormat('d MMM yyyy, h:mm a').format(DateTime.parse(d['last_used_at']).toLocal())}' : 'Not used yet')),
+                    subtitle: Text(_lastUsed(d['last_used_at'])),
                     trailing: d['current'] == true
                         ? null
                         : TextButton(onPressed: () async {
-                            await widget.state.api.delete('/me/devices/${d['id']}');
-                            await reload();
+                            try {
+                              await widget.state.api.delete('/me/devices/${d['id']}');
+                              await reload();
+                            } on ApiException catch (e) {
+                              if (context.mounted) showSnack(context, e.message);
+                            }
                           }, child: Text(tr('Sign out'))),
                   ),
                 ),
@@ -376,7 +388,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       widget.state.setUser(unwrap(r));
       if (mounted) showSnack(context, 'Saved.');
     } on ApiException catch (e) {
-      setState(() => _error = e.fieldErrors['name'] ?? e.message);
+      if (mounted) setState(() => _error = e.fieldErrors['name'] ?? e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -444,9 +456,9 @@ class _ContactChangeScreenState extends State<ContactChangeScreen> {
     setState(() { _busy = true; _errors = {}; });
     try {
       final d = unwrap(await widget.state.api.post('/me/contact', {'contact': _contact.text.trim()}));
-      setState(() { _challenge = '${d['challenge']}'; _sentTo = '${d['sent_to'] ?? _contact.text.trim()}'; });
+      if (mounted) setState(() { _challenge = '${d['challenge']}'; _sentTo = '${d['sent_to'] ?? _contact.text.trim()}'; });
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -462,7 +474,7 @@ class _ContactChangeScreenState extends State<ContactChangeScreen> {
       showSnack(context, widget.email ? 'Email updated.' : 'Mobile number updated.');
       Navigator.of(context).pop(true);
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -525,9 +537,9 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
     setState(() { _busy = true; _errors = {}; _action = action; _code.clear(); _confirmText.clear(); });
     try {
       final d = unwrap(await widget.state.api.post('/privacy/code', {}));
-      setState(() { _challenge = '${d['challenge']}'; _sentTo = d['sent_to'] == null ? null : '${d['sent_to']}'; });
+      if (mounted) setState(() { _challenge = '${d['challenge']}'; _sentTo = d['sent_to'] == null ? null : '${d['sent_to']}'; });
     } on ApiException catch (e) {
-      setState(() { _action = null; _errors = {'_': e.fieldErrors['code'] ?? e.message}; });
+      if (mounted) setState(() { _action = null; _errors = {'_': e.fieldErrors['code'] ?? e.message}; });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -559,7 +571,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
         messenger.showSnackBar(SnackBar(content: Text(tr('Your account has been deleted.'))));
       }
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

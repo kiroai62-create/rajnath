@@ -38,7 +38,9 @@ class PaymentController extends Controller
 
     public function orders(Request $request): View
     {
-        return view('account.orders', ['orders' => DB::table('orders')->where('user_id', $request->user()->id)->orderByDesc('id')->paginate(20)]);
+        $orders = DB::table('orders')->where('user_id', $request->user()->id)->orderByDesc('id')->paginate(20);
+
+        return view('account.orders', ['orders' => $orders, 'work' => Checkout::preloadWork($orders->getCollection())]);
     }
 
     public function receipt(Request $request, string $ref): View
@@ -53,11 +55,13 @@ class PaymentController extends Controller
     public function buy(Request $request): RedirectResponse
     {
         $d = $request->validate(['variant' => ['required', 'string', 'size:26'], 'use_wallet' => ['nullable', 'boolean'], 'key' => ['required', 'string', 'max:64'], 'coupon' => ['nullable', 'string', 'max:32']]);
-        $v = OfferingVariant::where('ref', $d['variant'])->firstOrFail();
-        if (Slots::bookable($v) && $v->active && $v->price_minor > 0 && $v->offering?->status === 'active') {
+        $v = OfferingVariant::with('offering')->where('ref', $d['variant'])->firstOrFail();
+        // Retired families (online puja, chadhava) and inactive options are not sold here (Checkout::sellable).
+        $sellable = $v->offering && Checkout::sellable($v->offering, $v);
+        if (Slots::bookable($v) && $sellable) {
             return redirect()->route('account.book', $v->ref); // choose a time first
         }
-        if (ServiceDetails::kind($v) && $v->active && $v->price_minor > 0 && $v->offering?->status === 'active') {
+        if (ServiceDetails::kind($v) && $sellable) {
             // details first, payment last
             return redirect()->route('checkout.details', ['variant' => $v->ref, 'use_wallet' => (int) ($d['use_wallet'] ?? 0), 'coupon' => $d['coupon'] ?? null]);
         }
@@ -158,6 +162,9 @@ class PaymentController extends Controller
     {
         $o = DB::table('orders')->where('ref', $ref)->where('user_id', $request->user()->id)->first();
         abort_unless($o, 404);
+        if (Checkout::paymentInProgress($o)) {
+            return redirect()->route('checkout.show', $o->ref)->withErrors(['payment' => 'Your payment is being confirmed; please wait a few minutes.']);
+        }
         $this->checkout->cancel($o);
 
         return redirect()->route('account.orders')->with('status', 'Order cancelled.');
@@ -188,6 +195,10 @@ class PaymentController extends Controller
             $request->merge(['devotees' => array_values(array_filter((array) $request->input('devotees', []), fn ($x) => is_array($x) && trim((string) ($x['name'] ?? '')) !== ''))]);
         }
         $d = $request->validate(ServiceDetails::rules($kind, $v) + ['key' => ['required', 'string', 'max:64'], 'use_wallet' => ['nullable', 'boolean'], 'coupon' => ['nullable', 'string', 'max:32']], ServiceDetails::messages());
+        // A repeated submit goes to its order, and the unpaid-orders limit is checked, before any photo is stored.
+        if ($existing = $this->checkout->precheck($request->user(), $d['key'])) {
+            return redirect()->route('checkout.show', $existing->ref);
+        }
         $extra = ServiceDetails::prepare($kind, $request->user(), $v, $d, ['left' => $request->file('left'), 'right' => $request->file('right')]);
         try {
             $r = $this->checkout->startServiceOrder($request->user(), $v, (bool) ($d['use_wallet'] ?? false), $d['key'], $extra, $d['coupon'] ?? null);
@@ -203,7 +214,7 @@ class PaymentController extends Controller
     private function payableVariant(string $ref): OfferingVariant
     {
         $v = OfferingVariant::with('offering.family', 'offering.translations')->where('ref', $ref)->firstOrFail();
-        abort_unless($v->active && $v->price_minor > 0 && $v->offering?->status === 'active', 404);
+        abort_unless($v->offering && Checkout::sellable($v->offering, $v), 404);
 
         return $v;
     }

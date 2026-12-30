@@ -168,6 +168,7 @@ class _ServiceBuyScreenState extends State<ServiceBuyScreen> {
     Map<String, dynamic>? fields;
     if (_kind != null) {
       fields = await _details.currentState?.collect();
+      if (!mounted) return;
       if (fields == null) return setState(() => _error = 'Please complete the details above.');
     }
     setState(() { _busy = true; _error = null; });
@@ -178,7 +179,8 @@ class _ServiceBuyScreenState extends State<ServiceBuyScreen> {
         'variant': ref,
         'use_wallet': _useWallet,
         'coupon': ?coupon,
-        'key': _attempt.keyFor('$ref|$_useWallet|${coupon ?? ''}|${fields == null ? '' : fields.length}'),
+        // Every detail is in the key (photos by their picked file), so changed details never pay for the old order.
+        'key': _attempt.keyFor('$ref|$_useWallet|${coupon ?? ''}|${fieldsFingerprint(fields)}|${_details.currentState?.photoPaths.join(',') ?? ''}'),
       };
       final r = fields == null
           ? await widget.state.api.post('/checkout/service', base)
@@ -190,7 +192,7 @@ class _ServiceBuyScreenState extends State<ServiceBuyScreen> {
       if (isPaidLike(order)) await afterPurchase(context, widget.state, order!, replace: true);
     } on ApiException catch (e) {
       if (e.fieldErrors.isNotEmpty) _details.currentState?.showErrors(e.fieldErrors);
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -370,7 +372,7 @@ class _SlotBookingScreenState extends State<SlotBookingScreen> {
         if (topic.isNotEmpty) 'topic': topic,
         'use_wallet': _useWallet,
         'coupon': ?coupon,
-        'key': _attempt.keyFor('${widget.variantRef}|${slot.start}|$practitioner|$_useWallet|${coupon ?? ''}'),
+        'key': _attempt.keyFor('${widget.variantRef}|${slot.start}|$practitioner|$_useWallet|${coupon ?? ''}|${_profile ?? ''}|$topic'),
       });
       if (!mounted) return;
       final order = await runCheckout(context, api, r);
@@ -380,7 +382,7 @@ class _SlotBookingScreenState extends State<SlotBookingScreen> {
         await afterPurchase(context, widget.state, {...order!, 'next': order['next'] ?? {'type': 'booking', 'ref': (r['booking'] as Map?)?['ref']}}, replace: true);
       }
     } on ApiException catch (e) {
-      setState(() => _error = e.fieldErrors['start'] ?? e.fieldErrors['coupon'] ?? e.message);
+      if (mounted) setState(() => _error = e.fieldErrors['start'] ?? e.fieldErrors['coupon'] ?? e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -437,7 +439,7 @@ class _SlotBookingScreenState extends State<SlotBookingScreen> {
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: _busy || _slot == null ? null : _submit,
-                child: Text(tr(_busy ? 'Please wait…' : widget.rescheduling ? 'Confirm new time' : _slot == null ? 'Choose a time' : 'Book ${_slot!.label}')),
+                child: Text(tr(_busy ? 'Please wait…' : widget.rescheduling ? 'Confirm new time' : _slot == null ? 'Choose a time' : 'Book {0}', [_slot?.label])),
               ),
             ]),
           ),
@@ -534,6 +536,9 @@ class ServiceDetailsFormState extends State<ServiceDetailsForm> {
   String _ymd(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   /// Validates the fields; returns the form fields to send, or null (errors are shown).
+  /// The picked palm photos (paths are unique per pick), for the purchase idempotency key.
+  List<String> get photoPaths => [if (_left != null) _left!.path, if (_right != null) _right!.path];
+
   Future<Map<String, dynamic>?> collect() async {
     final e = <String, String>{};
     final out = <String, dynamic>{'with_details': '1'};
@@ -592,7 +597,7 @@ class ServiceDetailsFormState extends State<ServiceDetailsForm> {
   Widget _photo(String label, XFile? f, bool left) => Expanded(
         child: Semantics(
           button: true,
-          label: f == null ? 'Add $label photo' : 'Change $label photo',
+          label: f == null ? tr('Add {0} photo', [tr(label)]) : tr('Change {0} photo', [tr(label)]),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
             onTap: () => _pick(left),
@@ -612,7 +617,7 @@ class ServiceDetailsFormState extends State<ServiceDetailsForm> {
         onPressed: () async {
           final now = DateTime.now();
           final d = await showDatePicker(context: context, firstDate: now, lastDate: now.add(const Duration(days: 365)), initialDate: _date ?? now.add(const Duration(days: 3)));
-          if (d != null) setState(() => _date = d);
+          if (d != null && mounted) setState(() => _date = d);
         },
         icon: const Icon(Icons.event_outlined),
         label: Text(tr(_date == null ? 'Preferred date (optional)' : 'Preferred date: ${_ymd(_date!)}')),

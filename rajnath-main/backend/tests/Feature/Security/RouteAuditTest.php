@@ -84,6 +84,7 @@ class RouteAuditTest extends TestCase
             $mw = implode(' ', array_filter($this->mw($r), 'is_string'));
             $this->assertStringContainsString('auth:sanctum', implode(' ', $r->gatherMiddleware()), $r->uri());
             $this->assertStringContainsString('EnsureActiveCustomerToken', $mw, $r->uri());
+            $this->assertStringContainsString('CheckForAnyAbility', $mw, $r->uri());
         }
     }
 

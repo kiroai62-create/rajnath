@@ -130,7 +130,7 @@ void main() {
       await tester.tap(find.text('go'));
       await tester.pumpAndSettle();
       expect(find.text('Please sign in'), findsOneWidget);
-      await tester.tap(find.text('Not now'));
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(find.byType(AstrologerApplicationScreen), findsNothing);
     });

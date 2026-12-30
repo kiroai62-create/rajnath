@@ -49,6 +49,21 @@ class AssistantTools
     /** WhatsApp: turns an account page (checkout, details form) into a link that signs the customer in. */
     public ?\Closure $linkWrapper = null;
 
+    /**
+     * The conversation these tools act in (website conversation ref, or the WhatsApp chat). Orders started by the
+     * assistant in the same conversation for the same option are reused for a while instead of creating new ones.
+     */
+    public ?string $scope = null;
+
+    /** Minutes during which a repeated start_order for the same option and conversation reuses the unpaid order. */
+    public const REUSE_MINUTES = 30;
+
+    /** Tools that create something: each is run once per instance for the same arguments (provider fallback re-asks). */
+    private const SIDE_EFFECTS = ['book_consultation', 'start_order'];
+
+    /** @var array<string, array<string, mixed>> */
+    private array $done = [];
+
     public function __construct(private ?User $user, private string $channel) {}
 
     private function link(string $url): string
@@ -65,7 +80,7 @@ class AssistantTools
         ]];
         $str = fn (string $d) => ['type' => 'string', 'description' => $d];
         $tools = [
-            $fn('search_services', 'Find our services (consultations, pujas, reports, Vastu, palmistry, tarot, chadhava) by words or category. Returns slug, title, starting price.', ['query' => $str('Words to search, e.g. "marriage", "shani", "vastu", "court case". Empty for all.'), 'category' => $str('Optional: consultation, puja, report, bundle, vastu, remedy, chadhava, written_question')]),
+            $fn('search_services', 'Find our services (consultations, reports, Vastu, palmistry, tarot) by words or category. Pujas are requested on the /puja form, not ordered here. Returns slug, title, starting price.', ['query' => $str('Words to search, e.g. "marriage", "shani", "vastu", "court case". Empty for all.'), 'category' => $str('Optional: consultation, puja, report, bundle, vastu, remedy, chadhava, written_question')]),
             $fn('service_details', 'Full details of one service: what it is, vidhi steps, benefits, FAQs, every option with price and option_ref, and how booking works.', ['slug' => $str('Service slug from search_services')], ['slug']),
             $fn('free_times', 'Free consultation times (IST) for a call/in-person option, for the next days.', ['option_ref' => $str('option_ref of a call or in-person option'), 'date' => $str('Optional YYYY-MM-DD to start from')], ['option_ref']),
             $fn('panchang', 'Today\'s (or a date\'s) Panchang: tithi, nakshatra, yoga, karana, sunrise, Rahu Kaal, Choghadiya.', ['date' => $str('YYYY-MM-DD, default today'), 'city' => $str('City name, default Patna')]),
@@ -96,13 +111,25 @@ class AssistantTools
                 'option_ref' => $str('option_ref of the call/in-person option'), 'start' => $str('Start time exactly as returned by free_times (UTC, e.g. 2026-11-08T05:30Z)'),
                 'birth_profile_ref' => $str('Optional birth profile ref'), 'topic' => $str('Optional: what the customer wants to discuss'),
             ], ['option_ref', 'start']);
-            $tools[] = $fn('start_order', 'Start an order for a non-call option (puja, report, palm photo report, written answer, site visit) for the signed-in customer and return the payment link. Call ONLY after the customer confirmed the option and price.', ['option_ref' => $str('option_ref')], ['option_ref']);
+            $tools[] = $fn('start_order', 'Start an order for a non-call option (report, palm photo report, written answer, site visit) for the signed-in customer and return the payment link. Call ONLY after the customer confirmed the option and price.', ['option_ref' => $str('option_ref')], ['option_ref']);
         }
 
         return $tools;
     }
 
     public function run(string $name, array $a): array
+    {
+        if (in_array($name, self::SIDE_EFFECTS, true)) {
+            ksort($a);
+            $k = $name.'|'.json_encode($a);
+
+            return $this->done[$k] ??= $this->dispatch($name, $a);
+        }
+
+        return $this->dispatch($name, $a);
+    }
+
+    private function dispatch(string $name, array $a): array
     {
         return match ($name) {
             'search_services' => $this->searchServices((string) ($a['query'] ?? ''), (string) ($a['category'] ?? '')),
@@ -183,11 +210,36 @@ class AssistantTools
         ];
     }
 
+    /** An active option of a service visitors can buy (retired families such as online puja are excluded). */
     private function variant(string $ref): ?OfferingVariant
     {
         $v = OfferingVariant::where('ref', $ref)->where('active', true)->first();
 
-        return $v && $v->offering?->status === 'active' ? $v : null;
+        return $v && $v->offering?->status === 'active' && Offering::public()->whereKey($v->offering_id)->exists() ? $v : null;
+    }
+
+    /** A real calendar date (YYYY-MM-DD) within the supported years, or null. */
+    public static function validDate(mixed $date): ?string
+    {
+        if (! is_string($date) || ! preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $m) || ! checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            return null;
+        }
+
+        return (int) $m[1] >= (int) config('astro.min_year', 1800) && (int) $m[1] <= (int) config('astro.max_year', 2399) ? $date : null;
+    }
+
+    /** Idempotency key prefix for orders the assistant starts for this customer, conversation and option. */
+    private function keyPrefix(OfferingVariant $v): string
+    {
+        return 'ai:'.substr(hash('sha256', (string) ($this->scope ?? 'none')), 0, 16).':'.$v->ref.':';
+    }
+
+    /** An unpaid order the assistant already started in this conversation for this option (only the customer's own). */
+    private function recentOrder(OfferingVariant $v): ?object
+    {
+        return DB::table('orders')->where('user_id', $this->user->id)->where('status', 'pending_payment')
+            ->where('idempotency_key', 'like', 'u'.$this->user->id.':'.$this->keyPrefix($v).'%')
+            ->where('created_at', '>=', now()->subMinutes(self::REUSE_MINUTES))->orderByDesc('id')->first();
     }
 
     private function freeTimes(string $ref, ?string $from): array
@@ -202,7 +254,7 @@ class AssistantTools
             return ['note' => 'For team astrologers the customer picks the astrologer on the booking page.', 'link' => $this->link(route('account.book', $v->ref))];
         }
         $days = app(Slots::class)->available((int) $v->duration_min, 21, 0);
-        $fromDate = $from && preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) ? $from : now(Slots::TZ)->toDateString();
+        $fromDate = self::validDate($from) ?? now(Slots::TZ)->toDateString();
         $out = [];
         foreach ($days as $date => $slots) {
             if ($date < $fromDate) {
@@ -220,7 +272,10 @@ class AssistantTools
 
     private function panchang(?string $date, ?string $city): array
     {
-        $date = $date && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) ? $date : now('Asia/Kolkata')->toDateString();
+        if ($date !== null && $date !== '' && self::validDate($date) === null) {
+            return ['error' => 'Use a real date between 1800 and 2399 (YYYY-MM-DD).'];
+        }
+        $date = self::validDate($date) ?? now('Asia/Kolkata')->toDateString();
         $place = app(PlaceSearch::class)->search($city ?: 'Patna', 1)[0] ?? null;
         if (! $place) {
             return ['error' => 'City not found.'];
@@ -456,9 +511,18 @@ class AssistantTools
         if (Practitioners::TIER_OFFERINGS[$v->offering->slug] ?? null) {
             return ['error' => 'Team astrologer bookings are made on the booking page.', 'link' => $this->link(route('account.book', $v->ref))];
         }
+        // The same customer asking again for the same time (or another AI provider retrying the turn) gets the hold
+        // and payment link they already have instead of a second one.
+        $startUtc = rescue(fn () => CarbonImmutable::parse($start)->utc(), null, false);
+        $held = $startUtc ? DB::table('bookings')->where('user_id', $this->user->id)->where('variant_id', $v->id)->where('start_utc', $startUtc)
+            ->where('status', 'held')->where('hold_expires_at', '>', now())->whereNotNull('order_id')->orderByDesc('id')->first() : null;
+        $heldOrder = $held ? DB::table('orders')->where('id', $held->order_id)->where('user_id', $this->user->id)->whereIn('status', ['pending_payment', 'paid'])->first() : null;
+        if ($heldOrder) {
+            return ['booked_for_ist' => CarbonImmutable::parse($held->start_utc, 'UTC')->setTimezone(Slots::TZ)->format('l, d M Y, g:i A')] + $this->payAction($heldOrder);
+        }
         $profile = $profileRef ? BirthProfile::where('user_id', $this->user->id)->where('ref', $profileRef)->value('id') : null;
         try {
-            [$booking, $r] = app(Slots::class)->hold($this->user, $v, $start, $profile, $topic ? mb_substr($topic, 0, 1000) : null, 'ai:'.Str::ulid());
+            [$booking, $r] = app(Slots::class)->hold($this->user, $v, $start, $profile, $topic ? mb_substr($topic, 0, 1000) : null, $this->keyPrefix($v).Str::ulid());
         } catch (ValidationException $e) {
             return ['error' => collect($e->errors())->flatten()->first()];
         }
@@ -483,8 +547,11 @@ class AssistantTools
 
             return ['link' => $url, 'next' => "The customer must tap the button below the reply to $what and then pay ".Money::format((int) $v->price_minor).'. Nothing is charged before that.'];
         }
+        if ($existing = $this->recentOrder($v)) {
+            return $this->payAction($existing);
+        }
         try {
-            $r = app(Checkout::class)->startServiceOrder($this->user, $v, false, 'ai:'.Str::ulid());
+            $r = app(Checkout::class)->startServiceOrder($this->user, $v, false, $this->keyPrefix($v).Str::ulid());
         } catch (\RuntimeException|ValidationException $e) {
             return ['error' => 'Online payment is not available right now. Offer the request form or the office phone.'];
         }

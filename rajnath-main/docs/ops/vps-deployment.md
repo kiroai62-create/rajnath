@@ -55,18 +55,36 @@ After going live:
 **APP_KEY warning:** keep a copy of `APP_KEY` in a safe place. Losing it makes saved provider secrets and MFA secrets unreadable.
 
 ## 3. Backups
-```bash
-sudo crontab -e   # add:
-15 2 * * * /opt/arj/deploy/backup.sh >> /var/log/arj-backup.log 2>&1
-```
-Copy `/opt/arj-backups` off the server every day (for example with rclone to Google Drive or S3). Rehearse a restore at least once:
-`deploy/restore.sh <timestamp>`.
+`install.sh` installs the nightly backup (`/etc/cron.d/arj-backup`, 02:15 server time, log `/var/log/arj-backup.log`).
+Each run writes `db-<TS>.sql.gz.enc`, `files-<TS>.tar.gz.enc` and `<TS>.sha256` to `/opt/arj-backups` (kept 14 days),
+encrypted (AES-256, `openssl`) with the key `/etc/arj/backup.key`.
+- **Copy `/etc/arj/backup.key` into a password manager now.** Without it no backup can be restored. Keep `APP_KEY`
+  (in `deploy/.env.production`) there too.
+- **Off-server copy:** create an executable `/etc/arj/backup-offsite`. `backup.sh` runs it after every nightly backup
+  with the backup folder as `$1`; when it fails the cron run fails. Example with rclone (set up `rclone config` first):
+  ```bash
+  printf '#!/bin/sh\nrclone copy --max-age 25h "$1" remote:arj-backups\n' | sudo tee /etc/arj/backup-offsite
+  sudo chmod 755 /etc/arj/backup-offsite
+  ```
+- Older installs: run `bash deploy/backup.sh --init` once (deploy.sh also does it) and replace any old `crontab` line
+  with `/etc/cron.d/arj-backup` (see `install.sh`).
+- **Restore:** `deploy/restore.sh <timestamp>`. It checks the files, asks you to type `RESTORE`, first backs up the
+  current state (printed timestamp, so the restore can be undone), then restores in maintenance mode. Rehearse it once.
 
 ## 4. Updates and rollback
-- Update: `git pull && deploy/deploy.sh`
-- Roll back to a previous tag: `deploy/deploy.sh v1.0.0`. The deploy script takes a backup first. If a migration changed data, restore that backup.
+- Update: `git pull && deploy/deploy.sh` (or `deploy/deploy.sh <tag>`). Order: build, maintenance mode, encrypted
+  backup, migrations, seed, restart, site back on, check of `/ready` and `/`. Queue workers finish their current
+  job before they restart, so a deploy during a broadcast can wait up to 30 minutes.
+- If it fails, it prints the rollback options and the backup timestamp it took:
+  - Old code on the current database: `deploy/deploy.sh <previous-tag>`. Safe only when the new release's
+    migrations only added tables or columns; migrations are never undone automatically.
+  - Old code and the database as it was before the deploy: `deploy/deploy.sh <previous-tag>`, then
+    `deploy/restore.sh <timestamp>`. Orders and messages made after the backup are lost.
+- Redis needs a password from this version on: `deploy.sh` adds `REDIS_PASSWORD` to `deploy/.env.production` itself.
 
 ## 5. Monitoring
 - Point an external uptime monitor (for example UptimeRobot) at `https://astrorajnathjha.com/ready`. Alert by email or SMS on a non-200 response.
-- Logs: `docker compose -f deploy/docker-compose.yml logs -f app queue scheduler`.
+- Logs: `docker compose -f deploy/docker-compose.yml logs -f app queue queue-ai scheduler` (20 MB × 5 files kept per container).
+- `docker compose -f deploy/docker-compose.yml ps` shows each container's health. `queue` runs the default queue,
+  `queue-ai` the long AI report and palm drafts. Both show "unhealthy" while the site is in maintenance mode.
 - The scheduler runs payment reconciliation every 10 minutes. Findings appear in **Admin → Finance**.

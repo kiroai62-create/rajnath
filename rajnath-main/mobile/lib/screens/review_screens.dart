@@ -226,7 +226,7 @@ class _ReviewsScreenState extends State<ReviewsScreen> {
     if (items == null && s == null) {
       body = _error != null
           ? ErrorPanel(message: _error is ApiException ? '$_error' : 'Something went wrong.', offline: _error is ApiException && (_error as ApiException).isOffline, onRetry: _load)
-          : const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator(semanticsLabel: 'Loading')));
+          : Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator(semanticsLabel: tr('Loading'))));
     } else {
       body = RefreshIndicator(
         onRefresh: _load,
@@ -246,7 +246,7 @@ class _ReviewsScreenState extends State<ReviewsScreen> {
           if (items == null)
             _error != null
                 ? ErrorPanel(message: _error is ApiException ? '$_error' : 'Something went wrong.', offline: _error is ApiException && (_error as ApiException).isOffline, onRetry: _load)
-                : const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(semanticsLabel: 'Loading')))
+                : Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(semanticsLabel: tr('Loading'))))
           else if (items.isEmpty)
             Padding(
               padding: const EdgeInsets.all(24),

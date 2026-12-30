@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Web;
 use App\Domain\Palmistry\PalmReadings;
 use App\Domain\Payments\PaymentPlan;
 use App\Http\Controllers\Controller;
+use App\Support\Audit\AuditLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -67,11 +68,12 @@ class PalmController extends Controller
         abort_unless(in_array($side, ['left', 'right'], true), 404);
         $r = DB::table('palm_readings')->where('ref', $ref)->first();
         $u = $request->user();
+        abort_unless($u?->isActive(), 403);
         abort_unless($r && $u && ($r->user_id === $u->id || ($u->isStaff() && $request->session()->has('staff_mfa_at') && $u->can('reports.fulfil'))), 404);
         $path = $side === 'left' ? $r->left_photo : $r->right_photo;
         abort_unless($path && Storage::disk(PalmReadings::DISK)->exists($path), 404);
         if ($u->isStaff()) {
-            app(\App\Support\Audit\AuditLogger::class)->record('palm.photo_viewed', null, ['reading' => $r->ref, 'side' => $side], $u);
+            app(AuditLogger::class)->record('palm.photo_viewed', null, ['reading' => $r->ref, 'side' => $side], $u);
         }
 
         return Storage::disk(PalmReadings::DISK)->response($path, null, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff', 'Content-Disposition' => 'inline']);

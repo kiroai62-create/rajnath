@@ -42,7 +42,7 @@ class FinanceController extends Controller
             'status' => $status,
             'totals' => [
                 'Revenue (net)' => (int) (DB::table('ledger_accounts')->where('code', 'revenue')->value('balance_minor') ?? 0),
-                'Customer wallets (owed)' => (int) DB::table('ledger_accounts')->where('code', 'like', 'customer_wallet:%')->sum('balance_minor'),
+                'Customer wallets (owed)' => (int) DB::table('ledger_accounts')->where(fn ($q) => $q->where('code', 'like', 'customer_wallet:%')->orWhere('code', 'like', 'wallet_hold:%'))->sum('balance_minor'),
                 'Gateway clearing' => (int) (DB::table('ledger_accounts')->where('code', 'gateway_clearing')->value('balance_minor') ?? 0),
                 'Refunds in flight' => (int) (DB::table('ledger_accounts')->where('code', 'refunds_payable')->value('balance_minor') ?? 0),
             ],

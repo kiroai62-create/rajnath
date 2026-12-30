@@ -37,6 +37,30 @@ class SafeHost
         return null;
     }
 
+    /**
+     * Like check(), and also returns the address that was approved so the connection can be pinned to it (no second
+     * DNS lookup that could be rebound to a private address). The IP is null when private hosts are allowed.
+     *
+     * @return array{0: ?string, 1: ?string} [error, approved ip]
+     */
+    public static function vet(string $host, ?callable $resolver = null): array
+    {
+        $host = strtolower(trim($host));
+        if (($err = self::check($host, $resolver)) !== null) {
+            return [$err, null];
+        }
+        if (config('services.providers.allow_private_hosts')) {
+            return [null, null];
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            return [null, $host];
+        }
+        $resolver ??= fn (string $h) => self::resolve($h);
+        $ips = array_values(array_filter($resolver($host), fn ($ip) => self::isPublic((string) $ip)));
+
+        return $ips === [] ? ['This host name could not be resolved.', null] : [null, (string) $ips[0]];
+    }
+
     public static function isPublic(string $ip): bool
     {
         if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
@@ -70,7 +94,7 @@ class SafeHost
         }
         $mask = chr(0xFF << (8 - $rem) & 0xFF);
 
-        return (($a[$bytes] & $mask) === ($b[$bytes] & $mask));
+        return ($a[$bytes] & $mask) === ($b[$bytes] & $mask);
     }
 
     private static function resolve(string $host): array

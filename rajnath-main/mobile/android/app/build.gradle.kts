@@ -8,7 +8,8 @@ plugins {
 }
 
 // Release signing: android/key.properties (never committed) points to the owner's keystore.
-// See docs/release/signing.md. Without it, a release build fails instead of silently using debug keys.
+// See docs/release/signing.md. Without it, a release build fails (see the check below) instead of silently using
+// debug keys; debug builds do not need it.
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
@@ -48,13 +49,22 @@ android {
 
     buildTypes {
         release {
+            // Null without key.properties; release tasks are then stopped below, debug builds still work.
             signingConfig = signingConfigs.findByName("release")
-                ?: throw GradleException("Release signing is not configured: create android/key.properties (docs/release/signing.md).")
             isMinifyEnabled = true
             isShrinkResources = true
             // Flutter adds its own rules; these add Razorpay's keep rules.
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+}
+
+// Release builds without key.properties fail instead of producing an unsigned app. Checked once the task graph
+// is known, so debug builds, `flutter run` and tests work without the owner's keystore.
+val releaseSigningConfigured = keystorePropertiesFile.exists()
+gradle.taskGraph.whenReady {
+    if (!releaseSigningConfigured && allTasks.any { it.name.contains("Release") }) {
+        throw GradleException("Release signing is not configured: create android/key.properties (docs/release/signing.md).")
     }
 }
 

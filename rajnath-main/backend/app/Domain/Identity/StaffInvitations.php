@@ -50,11 +50,10 @@ class StaffInvitations
     }
 
     /**
-     * Accepts the invitation atomically; the token cannot be reused. It creates a new account. An
-     * existing account is only used when it is a plain customer sign-up without a password or roles,
-     * still active, and an owner (or the server command line) created the invitation; it then gets
-     * exactly the invited roles. Any other existing account is refused, so an invitation can never
-     * take one over.
+     * Accepts the invitation atomically; the token cannot be reused. It always creates a new account: an email that
+     * already has any account (customer or staff) is refused, so an invitation can never take one over or turn a
+     * customer account into a staff account. Staff use an email of their own, as Admin › Team › Invite and the
+     * astrologer applications require.
      */
     public function accept(string $token, string $password, string $mfaSecret): User
     {
@@ -64,11 +63,11 @@ class StaffInvitations
                 throw ValidationException::withMessages(['token' => 'This invitation is no longer valid.']);
             }
             $user = User::where('email', $inv->email)->lockForUpdate()->first();
-            if ($user && ! $this->mayAdopt($user, $inv)) {
+            if ($user) {
                 throw ValidationException::withMessages(['token' => 'This email already has an account, so the invitation cannot be used. Ask the person who invited you.']);
             }
-            $user ??= new User(['email' => $inv->email]);
-            $user->name = $user->exists ? $user->name : $inv->name;
+            $user = new User(['email' => $inv->email]);
+            $user->name = $inv->name;
             $user->kind = User::KIND_STAFF;
             $user->status = User::STATUS_ACTIVE;
             $user->password = $password;
@@ -83,14 +82,6 @@ class StaffInvitations
 
             return $user;
         });
-    }
-
-    private function mayAdopt(User $user, object $inv): bool
-    {
-        $inviter = $inv->invited_by ? User::find($inv->invited_by) : null;
-
-        return $user->kind === User::KIND_CUSTOMER && ! $user->password && $user->roles()->doesntExist()
-            && $user->isActive() && ($inv->invited_by === null || $inviter?->hasRole('owner'));
     }
 
     public function revoke(string $ref, User $by): void

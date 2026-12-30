@@ -175,7 +175,7 @@ class _PalmUploadFormState extends State<PalmUploadForm> {
       showSnack(context, 'Photos uploaded. Thank you!');
       widget.onDone();
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -189,7 +189,7 @@ class _PalmUploadFormState extends State<PalmUploadForm> {
   Widget _photo(String label, XFile? f, bool left) => Expanded(
         child: Semantics(
           button: true,
-          label: f == null ? 'Add $label photo' : 'Change $label photo',
+          label: f == null ? tr('Add {0} photo', [tr(label)]) : tr('Change {0} photo', [tr(label)]),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
             onTap: _busy ? null : () => _pick(left),
@@ -208,7 +208,7 @@ class _PalmUploadFormState extends State<PalmUploadForm> {
                       Text(tr(label), textAlign: TextAlign.center),
                     ])
                   : Stack(fit: StackFit.expand, children: [
-                      Image.file(File(f.path), fit: BoxFit.cover, semanticLabel: label),
+                      Image.file(File(f.path), fit: BoxFit.cover, semanticLabel: tr(label)),
                       Align(alignment: Alignment.bottomCenter, child: Container(width: double.infinity, color: Colors.black54, padding: const EdgeInsets.all(4), child: Text(tr(label), textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)))),
                     ]),
             ),

@@ -21,6 +21,9 @@ legacy-static-site
 owner-assets
 docs
 engine/bin
+# downloaded and checksum-verified by engine/build.sh inside the build, never taken from the build machine
+engine/swisseph
+engine/ephe
 **/*.keystore
 **/*.jks
 **/key.properties

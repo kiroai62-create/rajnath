@@ -67,6 +67,7 @@ class MeController extends Controller
 
     public function revokeDevice(Request $request, int $id, AuditLogger $audit): JsonResponse
     {
+        NotificationController::forgetPushTokens($request->user()->id, [$id]);
         $n = $request->user()->tokens()->whereKey($id)->delete();
         if (! $n) {
             return AuthController::error('not_found', 'Device not found.', 404);

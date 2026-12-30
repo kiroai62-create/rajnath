@@ -58,8 +58,9 @@ class SecurityHeaders
             "style-src 'self' 'unsafe-inline'".($pay ? ' https://*.razorpay.com' : '').$dev,
             "img-src 'self' data: blob: https://i.ytimg.com".($pay ? ' https://*.razorpay.com' : '')."{$g['img']}",
             "font-src 'self'".($pay ? ' https://*.razorpay.com' : ''),
-            "connect-src 'self' wss:".($pay ? ' https://api.razorpay.com https://*.razorpay.com' : '')."$lk{$g['connect']}$dev",
-            "frame-src https://www.youtube-nocookie.com".($pay ? ' https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com' : '')."{$g['frame']}",
+            // WebSockets only to this site ('self') and, on call pages, the configured LiveKit server ($lk).
+            "connect-src 'self'".($pay ? ' https://api.razorpay.com https://*.razorpay.com' : '')."$lk{$g['connect']}$dev",
+            'frame-src https://www.youtube-nocookie.com'.($pay ? ' https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com' : '')."{$g['frame']}",
             "frame-ancestors 'none'",
             "base-uri 'self'",
             "form-action 'self'",
@@ -68,7 +69,7 @@ class SecurityHeaders
             "manifest-src 'self'",
             ...($request->isSecure() ? ['upgrade-insecure-requests'] : []),
         ]));
-        if ($request->is('admin/*', 'admin', 'staff/*', 'account/*', 'checkout/*')) {
+        if ($request->is('admin/*', 'admin', 'staff/*', 'account', 'account/*', 'checkout', 'checkout/*', 'call/*')) {
             $h->set('Cache-Control', 'no-store, private');
         }
 

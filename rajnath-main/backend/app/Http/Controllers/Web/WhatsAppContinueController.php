@@ -28,12 +28,12 @@ class WhatsAppContinueController extends Controller
         }
         $key = 'wa:link:'.$nonce;
         $data = Cache::get($key);
-        $u = is_array($data) && ($data['left'] ?? 0) > 0 ? User::find($data['u'] ?? 0) : null;
-        if (! $u || $u->isStaff() || ! $u->isActive()) {
+        $u = is_array($data) && isset($data['p']) ? User::find($data['u'] ?? 0) : null;
+        // One atomic use per open; the lifetime is never extended (the signature caps it at 24 hours anyway).
+        $left = $u ? Cache::decrement($key.':left') : false;
+        if (! $u || $left === false || $left < 0 || $u->isStaff() || ! $u->isActive() || ! WhatsAppLink::stillValid($u, (string) $data['p'])) {
             return redirect()->route('account.sign-in', ['next' => $to])->withErrors(['phone' => 'This WhatsApp link has expired. Sign in with your mobile number to continue.']);
         }
-        $data['left']--;
-        Cache::put($key, $data, now()->addHours(WhatsAppLink::HOURS));
         if (Auth::guard('web')->id() !== $u->id) {
             Auth::guard('web')->login($u, remember: true);
             $request->session()->regenerate();

@@ -65,9 +65,7 @@ class SeoController extends Controller
         foreach (array_keys(Muhurat::EVENTS) as $e) {
             $u[] = ['/muhurat/'.$e, null, 'monthly', '0.6'];
         }
-        foreach ([now()->year, now()->year + 1] as $y) {
-            $u[] = ['/festivals?year='.$y, null, 'monthly', '0.5'];
-        }
+        // /festivals?year=… pages declare /festivals as their canonical, so they are not listed separately.
 
         return $u;
     }
@@ -99,14 +97,14 @@ class SeoController extends Controller
 
     public function robots(): Response
     {
-        $txt = "User-agent: *\nAllow: /\n"
-            ."Disallow: /admin\nDisallow: /staff\nDisallow: /account\nDisallow: /checkout\nDisallow: /call\nDisallow: /files\nDisallow: /palm-photos\nDisallow: /puja-photos\n"
-            ."Disallow: /places/search\nDisallow: /enquiries\nDisallow: /assistant/chat\nDisallow: /design-system\nDisallow: /api/\nDisallow: /webhooks/\n"
-            ."Disallow: /*?*q=\n\n"
+        // Crawlers obey only the most specific group, so every named group repeats the full list.
+        $disallow = collect(['/admin', '/staff', '/account', '/checkout', '/call', '/files', '/palm-photos', '/puja-photos', '/places/search', '/enquiries',
+            '/assistant/chat', '/design-system', '/api/', '/webhooks/', '/*?*q='])->map(fn ($p) => "Disallow: $p\n")->implode('');
+        $txt = "User-agent: *\nAllow: /\n".$disallow."\n"
             // Search and AI answer engines (SEO, AEO, GEO) are welcome to read public pages.
             .collect(['Googlebot', 'Google-Extended', 'Bingbot', 'Applebot', 'Applebot-Extended', 'DuckDuckBot', 'GPTBot', 'OAI-SearchBot', 'ChatGPT-User',
                 'ClaudeBot', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot', 'Perplexity-User', 'Amazonbot', 'meta-externalagent', 'CCBot', 'cohere-ai', 'MistralAI-User'])
-                ->map(fn ($b) => "User-agent: $b\nAllow: /\nDisallow: /admin\nDisallow: /staff\nDisallow: /account\nDisallow: /checkout\nDisallow: /api/\n")->implode("\n")."\n"
+                ->map(fn ($b) => "User-agent: $b\nAllow: /\n".$disallow)->implode("\n")."\n"
             // SEO scrapers and aggressive crawlers are not welcome (they are also blocked on the server).
             .collect(['AhrefsBot', 'SemrushBot', 'MJ12bot', 'DotBot', 'PetalBot', 'Bytespider', 'BLEXBot', 'DataForSeoBot', 'SerpstatBot', 'barkrowler', 'MegaIndex.ru'])
                 ->map(fn ($b) => "User-agent: $b\nDisallow: /\n")->implode("\n")."\n"

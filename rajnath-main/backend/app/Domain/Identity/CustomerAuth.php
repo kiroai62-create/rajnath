@@ -8,7 +8,6 @@ use App\Domain\Legal\LegalDocuments;
 use App\Domain\Messaging\Sms\SmsManager;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -20,7 +19,9 @@ use Illuminate\Validation\ValidationException;
  * Every sign-in collects a mobile number. When an SMS provider (Twilio / Fast2SMS) is active the
  * code goes by SMS to that number; otherwise it goes by email and the mobile number is saved for
  * WhatsApp updates (with the customer's consent). Only the contact that received the code counts
- * as verified; the other one is never used to find or join an existing account.
+ * as verified; the other one is never used to find or join an existing account: accounts are
+ * found by verified contacts only, and an unverified copy of a contact on another customer
+ * account is removed when its real owner proves it with a code.
  */
 class CustomerAuth
 {
@@ -35,7 +36,7 @@ class CustomerAuth
     {
         $driver = app(SmsManager::class)->driverFor($e164 ?: '+919999999999');
 
-        return $driver !== null && $driver->configurationError() === null;
+        return OtpService::smsCountryAllowed($e164 ?: '+919999999999') && $driver !== null && $driver->configurationError() === null;
     }
 
     /** Which channel the sign-in form uses by default: "sms" when SMS works, else "email". */
@@ -155,18 +156,13 @@ class CustomerAuth
      */
     public function complete(string $ref, string $code, bool $acceptedTerms, ?string $name, ?string $ip): array
     {
-        // Pre-check before consuming the code, so a new customer who forgot to tick the terms
-        // box does not burn their OTP.
-        $peek = DB::table('otp_challenges')->where('ref', $ref)->first();
-        if ($peek) {
-            $dest = Crypt::decryptString($peek->destination);
-            $exists = $this->findByContact($peek->channel, $dest);
-            if (! $exists && ! $acceptedTerms) {
-                throw ValidationException::withMessages(['terms' => 'Please accept the Terms and Privacy Policy to create your account.']);
-            }
-        }
-
-        $c = $this->otp->verify($ref, $code, 'login');
+        // A new customer who forgot to tick the terms box is told so only after the code proved
+        // correct, and the code is not used up. A wrong code never reveals whether an account exists.
+        $c = $this->otp->verify($ref, $code, 'login', $acceptedTerms ? null : function (array $challenge) {
+            return $this->findByContact($challenge['channel'], $challenge['destination'])
+                ? null
+                : ValidationException::withMessages(['terms' => 'Please accept the Terms and Privacy Policy to create your account.']);
+        });
 
         return DB::transaction(function () use ($c, $acceptedTerms, $name, $ip) {
             $user = $this->findByContact($c['channel'], $c['destination'], lock: true);
@@ -182,6 +178,9 @@ class CustomerAuth
                 if (! $acceptedTerms) {
                     throw ValidationException::withMessages(['terms' => 'Please accept the Terms and Privacy Policy to create your account.']);
                 }
+                // The code proved this contact belongs to the person signing in: an unverified copy typed
+                // on someone else's account is removed so it can never lead into that account.
+                $this->releaseUnverified($c['channel'], $c['destination']);
                 $user = new User(['name' => $name ? mb_substr(trim($name), 0, 120) : 'Customer']);
                 $user->kind = User::KIND_CUSTOMER;
                 $user->signup_channel = request()->is('api/*') ? 'app' : 'web';
@@ -196,14 +195,16 @@ class CustomerAuth
             } else {
                 $user->phone_verified_at ??= now();
             }
-            // The other contact typed on the sign-in form is saved (unverified) only when the account
-            // has none yet and nobody else uses it. It is never used to find an account.
+            // The other contact typed on the sign-in form is saved (unverified, for updates) only when the
+            // account has none yet and no other account holds it. Unverified contacts never find an account.
             $meta = $c['meta'] ?? [];
             if (! empty($meta['phone']) && ! $user->phone_e164 && ! User::query()->where('phone_e164', $meta['phone'])->whereKeyNot($user->id ?? 0)->exists()) {
                 $user->phone_e164 = (string) $meta['phone'];
+                $user->phone_verified_at = null;
             }
             if (! empty($meta['email']) && ! $user->email && ! User::query()->where('email', $meta['email'])->whereKeyNot($user->id ?? 0)->exists()) {
                 $user->email = (string) $meta['email'];
+                $user->email_verified_at = null;
             }
             $user->last_login_at = now();
             $user->save();
@@ -216,9 +217,39 @@ class CustomerAuth
         });
     }
 
+    /**
+     * Removes a contact from customer accounts that hold it without having verified it. Called inside
+     * a transaction once a code proved who owns the contact. Staff accounts are never touched.
+     */
+    public function releaseUnverified(string $channel, string $destination, ?int $exceptUserId = null): void
+    {
+        [$col, $verified] = $channel === 'email' ? ['email', 'email_verified_at'] : ['phone_e164', 'phone_verified_at'];
+        $holders = User::query()->where($col, $destination)->whereNull($verified)->where('kind', User::KIND_CUSTOMER)
+            ->when($exceptUserId, fn ($q) => $q->whereKeyNot($exceptUserId))->lockForUpdate()->get();
+        foreach ($holders as $holder) {
+            $holder->forceFill([$col => null])->save();
+            $this->audit->record('customer.unverified_contact_released', $holder, ['channel' => $channel], null, 'system');
+        }
+    }
+
+    /** Whether another account holds this contact verified (or is a staff account), so it cannot be added. */
+    public static function contactTaken(string $channel, string $destination, int $exceptUserId, bool $lock = false): bool
+    {
+        [$col, $verified] = $channel === 'email' ? ['email', 'email_verified_at'] : ['phone_e164', 'phone_verified_at'];
+        $q = User::query()->where($col, $destination)->whereKeyNot($exceptUserId)
+            ->where(fn ($w) => $w->whereNotNull($verified)->orWhere('kind', User::KIND_STAFF));
+
+        return ($lock ? $q->lockForUpdate() : $q)->exists();
+    }
+
+    /**
+     * The account a verified contact signs in to. Customer accounts match only on a verified email
+     * or number; staff accounts always match, so they are refused here instead of duplicated.
+     */
     public function findByContact(string $channel, string $destination, bool $lock = false): ?User
     {
-        $q = User::query()->where($channel === 'email' ? 'email' : 'phone_e164', $destination);
+        [$col, $verified] = $channel === 'email' ? ['email', 'email_verified_at'] : ['phone_e164', 'phone_verified_at'];
+        $q = User::query()->where($col, $destination)->where(fn ($w) => $w->whereNotNull($verified)->orWhere('kind', User::KIND_STAFF));
 
         return ($lock ? $q->lockForUpdate() : $q)->first();
     }

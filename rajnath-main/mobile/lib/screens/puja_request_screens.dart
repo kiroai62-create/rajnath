@@ -288,11 +288,11 @@ class _PujaRequestScreenState extends State<PujaRequestScreen> {
               if (_mode == 'home') _field(_address, 'Address or city for the puja', 'address', maxLength: 300),
               _dateTile('Preferred date', _preferred, () async {
                 final d = await _pickDate(first: day, last: day.add(const Duration(days: 365)), initial: _preferred);
-                if (d != null) setState(() => _preferred = d);
+                if (d != null && mounted) setState(() => _preferred = d);
               }, () => setState(() => _preferred = null), error: _errors['preferred_date']),
               _dateTile('Second choice (optional)', _alternate, () async {
                 final d = await _pickDate(first: day, last: day.add(const Duration(days: 365)), initial: _alternate);
-                if (d != null) setState(() => _alternate = d);
+                if (d != null && mounted) setState(() => _alternate = d);
               }, () => setState(() => _alternate = null), error: _errors['alternate_date']),
               _dropdown('Time of day', 'preferred_time', list('times'), _time, (v) => setState(() => _time = v), empty: 'Choose'),
               _dropdown('Puja samagri', 'samagri', list('samagri'), _samagri, (v) => setState(() => _samagri = v), empty: 'Choose'),
@@ -308,7 +308,7 @@ class _PujaRequestScreenState extends State<PujaRequestScreen> {
               if (_birth) ...[
                 _dateTile('Date of birth', _birthDate, () async {
                   final d = await _pickDate(first: DateTime(1900), last: day, initial: _birthDate ?? DateTime(1990));
-                  if (d != null) setState(() => _birthDate = d);
+                  if (d != null && mounted) setState(() => _birthDate = d);
                 }, () => setState(() => _birthDate = null), error: _errors['birth_date']),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
@@ -316,7 +316,7 @@ class _PujaRequestScreenState extends State<PujaRequestScreen> {
                     borderRadius: BorderRadius.circular(12),
                     onTap: () async {
                       final t = await showTimePicker(context: context, initialTime: _birthTime ?? const TimeOfDay(hour: 6, minute: 0));
-                      if (t != null) setState(() => _birthTime = t);
+                      if (t != null && mounted) setState(() => _birthTime = t);
                     },
                     child: InputDecorator(
                       decoration: InputDecoration(labelText: tr('Time of birth'), errorText: _errors['birth_time'], suffixIcon: const Icon(Icons.schedule)),
@@ -435,7 +435,7 @@ class PujaRequestTile extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: FilledButton.icon(
-                onPressed: () => launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication),
+                onPressed: () => openExternal(context, link),
                 icon: const Icon(Icons.videocam_outlined),
                 label: Text(tr('Join the live puja')),
               ),

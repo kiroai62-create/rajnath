@@ -399,7 +399,7 @@ class _RequestScreenState extends State<RequestScreen> {
           content: Text(tr('Thank you. Our team will call you to confirm. Reference {0}.', [('${r['data']['ref']}').substring(18)])), actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('OK')))]));
       if (mounted) Navigator.of(context).pop();
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -438,7 +438,7 @@ class _RequestScreenState extends State<RequestScreen> {
               onTap: () async {
                 final now = DateTime.now();
                 final d = await showDatePicker(context: context, firstDate: DateTime(now.year, now.month, now.day), lastDate: now.add(const Duration(days: 365)), initialDate: _date ?? now);
-                if (d != null) setState(() => _date = d);
+                if (d != null && mounted) setState(() => _date = d);
               },
             ),
             TextField(controller: _msg, maxLines: 3, decoration: InputDecoration(labelText: tr('Your question (optional)'))),

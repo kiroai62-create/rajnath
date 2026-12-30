@@ -76,7 +76,8 @@ Route::get('/.well-known/security.txt', [Web\SeoController::class, 'securityTxt'
 Route::get('/llms-full.txt', [Web\SeoController::class, 'llmsFull'])->name('llms.full');
 Route::get('/manifest.webmanifest', [Web\SiteController::class, 'manifest'])->name('manifest');
 Route::get('/places/search', [Web\SiteController::class, 'places'])->middleware('throttle:places')->name('places.search');
-Route::get('/ready', [HealthController::class, 'ready'])->name('ready');
+// Readiness probe for monitors and deploy/deploy.sh; it writes to the cache and disk, so it is rate limited (use /up for frequent checks).
+Route::get('/ready', [HealthController::class, 'ready'])->middleware('throttle:30,1')->name('ready');
 
 // ---- Customer sign-in (email / mobile OTP) and account ----
 Route::prefix('account')->name('account.')->group(function () {

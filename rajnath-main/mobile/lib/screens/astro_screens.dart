@@ -91,7 +91,7 @@ class _BirthFieldsState extends State<BirthFields> {
         label: Text(tr(i.date == null ? 'Date of birth' : DateFormat('d MMM yyyy').format(i.date!))),
         onPressed: () async {
           final d = await showDatePicker(context: context, firstDate: DateTime(1800), lastDate: DateTime.now(), initialDate: i.date ?? DateTime(1990));
-          if (d != null) setState(() => i.date = d);
+          if (d != null && mounted) setState(() => i.date = d);
         },
       ),
       const SizedBox(height: 8),
@@ -100,7 +100,7 @@ class _BirthFieldsState extends State<BirthFields> {
         label: Text(tr(i.time == null ? 'Time of birth' : i.time!.format(context))),
         onPressed: () async {
           final t = await showTimePicker(context: context, initialTime: i.time ?? const TimeOfDay(hour: 6, minute: 0));
-          if (t != null) setState(() => i.time = t);
+          if (t != null && mounted) setState(() => i.time = t);
         },
       ),
       const SizedBox(height: 8),
@@ -132,9 +132,9 @@ class _KundliScreenState extends State<KundliScreen> {
     try {
       final body = widget.matching ? {..._a.toJson('a_'), ..._b.toJson('b_')} : _a.toJson();
       final r = await widget.state.api.post('/tools/${widget.matching ? 'kundli-matching' : 'kundli'}', body);
-      setState(() => _result = r['data'] as Map<String, dynamic>);
+      if (mounted) setState(() => _result = r['data'] as Map<String, dynamic>);
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -228,6 +228,9 @@ class _PanchangScreenState extends State<PanchangScreen> {
   DateTime _date = DateTime.now();
   Map<String, dynamic> _place = {'id': 1260086, 'label': 'Patna, Bihar, India'};
 
+  /// Day-part timings; empty on polar days, where the server sends an empty list instead of a map.
+  static Map _intervals(Map p) => p['intervals'] is Map ? p['intervals'] as Map : const {};
+
   String _t(String? iso) => iso == null ? '—' : DateFormat('h:mm a').format(DateTime.parse(iso).toLocal());
 
   /// Day rows, then night rows, each under a small heading.
@@ -260,7 +263,7 @@ class _PanchangScreenState extends State<PanchangScreen> {
             child: Row(children: [
               Expanded(child: OutlinedButton(onPressed: () async {
                 final d = await showDatePicker(context: context, firstDate: DateTime(1800), lastDate: DateTime(2399, 12, 31), initialDate: _date);
-                if (d != null) setState(() => _date = d);
+                if (d != null && mounted) setState(() => _date = d);
               }, child: Text(tr(DateFormat('d MMM yyyy').format(_date))))),
             ]),
           ),
@@ -284,10 +287,12 @@ class _PanchangScreenState extends State<PanchangScreen> {
                 for (final k in ['tithi', 'nakshatra', 'yoga', 'karana'])
                   ListTile(contentPadding: EdgeInsets.zero, title: Text(tr(k[0].toUpperCase() + k.substring(1))),
                       subtitle: Text(tr([for (final a in p['angas'][k] as List) '${a['name']}${a['ends'] != null ? ' until ${_t(a['ends'])}' : ''}'].join('\n')))),
-                if ((p['intervals'] as Map).isNotEmpty) ...[
+                // Polar days: the server sends `intervals: []` (an empty JSON list, not a map).
+                if (_intervals(p).isNotEmpty) ...[
                   const SectionTitle('Timings'),
                   for (final e in {'abhijit': 'Abhijit muhurta', 'rahu_kaal': 'Rahu Kaal', 'yamaganda': 'Yamaganda', 'gulika': 'Gulika'}.entries)
-                    ListTile(dense: true, contentPadding: EdgeInsets.zero, title: Text(tr(e.value)), trailing: Text(tr('${_t(p['intervals'][e.key]['start'])} – ${_t(p['intervals'][e.key]['end'])}'))),
+                    if (_intervals(p)[e.key] is Map)
+                      ListTile(dense: true, contentPadding: EdgeInsets.zero, title: Text(tr(e.value)), trailing: Text(tr('${_t((_intervals(p)[e.key] as Map)['start'])} – ${_t((_intervals(p)[e.key] as Map)['end'])}'))),
                 ],
                 if (p['choghadiya'] is List && (p['choghadiya'] as List).isNotEmpty) ...[
                   const SectionTitle('Choghadiya'),

@@ -34,6 +34,10 @@ class TeamController extends Controller
         ]);
     }
 
+    /**
+     * Invites a new team member by email. Only an email without any account can be invited (customer accounts are
+     * never turned into staff accounts; StaffInvitations::accept refuses them too).
+     */
     public function invite(Request $request, StaffInvitations $inv): RedirectResponse
     {
         $this->authorize('team.manage');

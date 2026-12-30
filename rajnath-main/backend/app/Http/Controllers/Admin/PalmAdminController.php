@@ -6,7 +6,6 @@ use App\Domain\Assistant\AiProviders;
 use App\Domain\Palmistry\PalmDrafter;
 use App\Domain\Palmistry\PalmReadings;
 use App\Http\Controllers\Controller;
-use App\Jobs\DraftPalmWithAi;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -35,7 +34,9 @@ class PalmAdminController extends Controller
         $this->authorize('reports.fulfil');
         $r = DB::table('palm_readings')->where('ref', $ref)->first();
         abort_unless($r, 404);
-        $this->audit->record('palm.viewed', null, ['reading' => $r->ref]);
+        if (Cache::add('palm.viewed.'.auth()->id().'.'.$r->id, 1, 600)) {
+            $this->audit->record('palm.viewed', null, ['reading' => $r->ref]);
+        }
 
         $palmAi = app(AiProviders::class)->withPurpose('palm');
         $default = $palmAi->preferred();
@@ -67,17 +68,18 @@ class PalmAdminController extends Controller
         $model = $provider ? (trim((string) ($d['model'] ?? '')) ?: null) : null;
         session(['ai_pick.palm' => ['provider' => (string) $provider, 'model' => (string) $model]]);
         $label = $provider ? $ai->label($provider).($model ? ' ('.$model.')' : '') : 'the default AI for palmistry';
-        Cache::put(PalmDrafter::busyKey((int) $r->id), ['by' => $label, 'at' => now()->toIso8601String()], now()->addMinutes(20));
-        DB::table('palm_readings')->where('id', $r->id)->update(['ai_error' => null]);
-        DraftPalmWithAi::dispatch((int) $r->id, $provider, $model, true);
+        if (! PalmDrafter::queue((int) $r->id, $provider, $model, true, $label)) {
+            return back()->withErrors(['overview' => 'The AI is already writing this reading. Wait for it to finish (this page refreshes by itself).']);
+        }
         $fresh = DB::table('palm_readings')->find($r->id);
-        if (! Cache::has(PalmDrafter::busyKey((int) $r->id)) && $fresh->ai_error) {
+        $written = $fresh->ai_drafted_at && $fresh->ai_drafted_at !== $r->ai_drafted_at;
+        if (! Cache::has(PalmDrafter::busyKey((int) $r->id)) && $fresh->ai_error && ! $written) {
             return back()->withErrors(['overview' => 'AI draft failed: '.mb_substr($fresh->ai_error, 0, 240)]);
         }
 
         return back()->with('status', Cache::has(PalmDrafter::busyKey((int) $r->id))
             ? "The AI is reading the photos with $label. This page refreshes by itself; if that AI fails, the next one that reads photos takes over."
-            : 'AI draft written ('.$fresh->ai_provider.'). Please read it, correct anything, then publish.');
+            : 'AI draft written ('.$fresh->ai_provider.'). '.($fresh->ai_error ? $fresh->ai_error.' ' : '').'Please read it, correct anything, then publish.');
     }
 
     public function claim(Request $request, string $ref): RedirectResponse

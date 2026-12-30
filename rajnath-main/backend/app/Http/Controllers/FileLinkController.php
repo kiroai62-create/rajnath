@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Domain\Payments\PaymentPlan;
 use App\Domain\Puja\PujaBookings;
 use App\Support\Pdf\Documents;
 use Illuminate\Support\Facades\DB;

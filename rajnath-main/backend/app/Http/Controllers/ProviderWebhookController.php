@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\DB;
  *   raw body with the RazorpayX webhook secret (X-Razorpay-Signature).
  * - POST /webhooks/courier-tracking — Shiprocket tracking updates, authenticated by the token
  *   set in Shiprocket (header x-api-key). Shiprocket rejects URLs containing its own name.
- * Each event is stored once in payment_events; replays are harmless.
+ * Each event is stored once in payment_events and marked processed only after it succeeded; replays are harmless.
  */
 class ProviderWebhookController extends Controller
 {
@@ -27,16 +27,15 @@ class ProviderWebhookController extends Controller
         }
         $event = json_decode($raw, true) ?: [];
         $id = 'rzx:'.($request->header('X-Razorpay-Event-Id') ?: hash('sha256', $raw));
-        if (! $this->once($id, 'razorpayx.'.($event['event'] ?? 'unknown'), $raw)) {
-            return response()->json(['status' => 'duplicate']);
-        }
-        $e = $event['payload']['payout']['entity'] ?? null;
-        $result = 'ignored';
-        if ($e && str_starts_with((string) ($event['event'] ?? ''), 'payout.')) {
+        $result = $this->once($id, 'razorpayx.'.($event['event'] ?? 'unknown'), $raw, function () use ($event, $rzx) {
+            $e = $event['payload']['payout']['entity'] ?? null;
+            if (! $e || ! str_starts_with((string) ($event['event'] ?? ''), 'payout.')) {
+                return 'ignored';
+            }
             $p = DB::table('payouts')->where('provider_payout_id', $e['id'] ?? '')->first() ?? DB::table('payouts')->where('ref', $e['reference_id'] ?? '')->where('provider', 'razorpayx')->first();
-            $result = $p ? $rzx->apply($p, (string) ($e['status'] ?? ''), $e['utr'] ?? null, $e['status_details']['description'] ?? null) : 'unknown_payout';
-        }
-        DB::table('payment_events')->where('provider_event_id', $id)->update(['processed_at' => now(), 'result' => $result]);
+
+            return $p ? $rzx->apply($p, (string) ($e['status'] ?? ''), $e['utr'] ?? null, $e['status_details']['description'] ?? null) : 'unknown_payout';
+        });
 
         return response()->json(['status' => $result]);
     }
@@ -51,19 +50,34 @@ class ProviderWebhookController extends Controller
         $d = json_decode($raw, true) ?: [];
         $awb = (string) ($d['awb'] ?? '');
         $status = (string) ($d['current_status'] ?? $d['shipment_status'] ?? '');
-        if (! $this->once('sr:'.hash('sha256', $raw), 'courier.tracking', $raw)) {
-            return response()->json(['status' => 'duplicate']);
-        }
-        $result = $awb !== '' && $status !== '' ? ($shiprocket->applyStatus($awb, $status) ?? 'unknown_awb') : 'ignored';
-        DB::table('payment_events')->where('provider_event_id', 'sr:'.hash('sha256', $raw))->update(['processed_at' => now(), 'result' => $result]);
+        $result = $this->once('sr:'.hash('sha256', $raw), 'courier.tracking', $raw,
+            fn () => $awb !== '' && $status !== '' ? ($shiprocket->applyStatus($awb, $status) ?? 'unknown_awb') : 'ignored');
 
         // Shiprocket expects 200 for every accepted call.
         return response()->json(['status' => $result]);
     }
 
-    private function once(string $id, string $type, string $raw): bool
+    /**
+     * Runs $process once per event id. The event row and the processing commit together, so a failure rolls the
+     * row back and the provider's retry is processed again; an event already processed answers "duplicate".
+     *
+     * @param  callable(): string  $process
+     */
+    private function once(string $id, string $type, string $raw, callable $process): string
     {
-        return (bool) DB::table('payment_events')->insertOrIgnore(['provider_event_id' => mb_substr($id, 0, 80), 'type' => mb_substr($type, 0, 40), 'payload_hash' => hash('sha256', $raw),
-            'payload' => json_validate($raw) ? $raw : '{}', 'created_at' => now()]);
+        $id = mb_substr($id, 0, 80);
+
+        return DB::transaction(function () use ($id, $type, $raw, $process) {
+            DB::table('payment_events')->insertOrIgnore(['provider_event_id' => $id, 'type' => mb_substr($type, 0, 40), 'payload_hash' => hash('sha256', $raw),
+                'payload' => json_validate($raw) ? $raw : '{}', 'created_at' => now()]);
+            $row = DB::table('payment_events')->where('provider_event_id', $id)->lockForUpdate()->first();
+            if ($row->processed_at) {
+                return 'duplicate';
+            }
+            $result = (string) $process();
+            DB::table('payment_events')->where('id', $row->id)->update(['processed_at' => now(), 'result' => mb_substr($result, 0, 120)]);
+
+            return $result;
+        });
     }
 }

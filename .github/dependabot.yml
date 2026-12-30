@@ -1,0 +1,13 @@
+# Monthly update pull requests for the pinned versions (actions are pinned to commit SHAs, the WhatsApp
+# service to exact npm versions, the Docker base images to major.minor tags).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+  - package-ecosystem: npm
+    directory: /rajnath-main/deploy/whatsapp
+    schedule: { interval: monthly }
+  - package-ecosystem: docker
+    directories: [/rajnath-main/deploy, /rajnath-main/deploy/whatsapp]
+    schedule: { interval: monthly }

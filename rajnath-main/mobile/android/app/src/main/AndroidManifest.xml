@@ -16,10 +16,15 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <!-- audioswitch (via livekit_client) adds BLUETOOTH (maxSdk 30), which would otherwise imply a required Bluetooth feature -->
     <uses-feature android:name="android.hardware.bluetooth" android:required="false"/>
+    <!-- No Android backup: the sign-in token is in flutter_secure_storage, whose Keystore key cannot be restored on
+         another phone. A restored copy fails to decrypt ("Failed to unwrap key"), so nothing is backed up or transferred. -->
     <application
         android:label="Astro Rajnath Jha"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules">
         <!-- enableOnBackInvokedCallback=false: the back button is always handed to Flutter, which goes back one
              screen (or to the Home tab) instead of Android closing the app (Android 16 with targetSdk 36). -->
         <activity

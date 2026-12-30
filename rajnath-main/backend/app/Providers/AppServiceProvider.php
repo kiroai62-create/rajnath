@@ -3,14 +3,18 @@
 namespace App\Providers;
 
 use App\Domain\Messaging\MailConfigurator;
+use App\Http\Middleware\ApiResponseEnvelope;
+use App\Http\Middleware\TrackAppRequest;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use App\Support\Settings\SettingsRepository;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 
@@ -25,6 +29,16 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Model::preventLazyLoading(! $this->app->isProduction());
+        // /api/v1 envelope and no-store run outside auth and throttling, so their 401 and 429 answers get them too.
+        $this->app->make(Kernel::class)->prependToMiddlewarePriority(ApiResponseEnvelope::class);
+        if ($this->app->runningInConsole() && (string) config('app.url') !== '') {
+            // Queue workers and the scheduler always build links from APP_URL, whatever request a job created
+            // internally (ScanSitePages opens pages through the HTTP kernel).
+            URL::forceRootUrl(rtrim((string) config('app.url'), '/'));
+            if (str_starts_with((string) config('app.url'), 'https://')) {
+                URL::forceScheme('https');
+            }
+        }
         Model::preventSilentlyDiscardingAttributes(! $this->app->isProduction());
 
         // Default-deny: only explicit permissions pass. Owners pass everything, and only while
@@ -56,7 +70,7 @@ class AppServiceProvider extends ServiceProvider
         // OTP endpoints: per IP and per identifier; the OTP service adds per-destination hourly caps.
         RateLimiter::for('otp', fn (Request $r) => [
             Limit::perMinute(10)->by('otp-ip:'.$r->ip()),
-            Limit::perMinute(5)->by('otp-id:'.strtolower((string) ($r->input('identifier') ?? $r->input('challenge') ?? ($r->hasSession() ? $r->session()->getId() : $r->ip())))),
+            Limit::perMinute(5)->by('otp-id:'.strtolower((string) ($r->input('identifier') ?? $r->input('phone') ?? $r->input('email') ?? $r->input('contact') ?? $r->input('challenge') ?? ($r->hasSession() ? $r->session()->getId() : $r->ip())))),
         ]);
         RateLimiter::for('tools', fn (Request $r) => Limit::perMinute(30)->by('tl:'.($r->user()?->id ?: $r->ip())));
         RateLimiter::for('checkout', fn (Request $r) => Limit::perMinute(10)->by('co:'.($r->user()?->id ?: $r->ip())));
@@ -68,6 +82,8 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('reviews', fn (Request $r) => Limit::perHour(10)->by('reviews:'.($r->user()?->id ?: $r->ip())));
         RateLimiter::for('enquiry', fn (Request $r) => [Limit::perMinute(3)->by('enq:'.$r->ip()), Limit::perDay(30)->by('enqd:'.$r->ip())]);
         RateLimiter::for('analytics', fn (Request $r) => Limit::perMinute(120)->by('an:'.$r->ip()));
+        // App screen views: the app sends a batch at most every 30 s (or at 20 views), so these caps leave room.
+        RateLimiter::for('app-analytics', fn (Request $r) => [Limit::perMinute(20)->by('ana:'.$r->ip()), Limit::perMinute(10)->by('ani:'.TrackAppRequest::installId($r))]);
         RateLimiter::for('admin-ai', fn (Request $r) => Limit::perMinute(12)->by('u:'.$r->user()?->id));
         RateLimiter::for('provider-test', fn (Request $r) => Limit::perMinute(5)->by('u:'.$r->user()?->id));
 

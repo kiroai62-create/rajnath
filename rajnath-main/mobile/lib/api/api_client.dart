@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:uuid/uuid.dart';
 
@@ -13,6 +14,14 @@ const apiBase = String.fromEnvironment('API_BASE', defaultValue: 'https://astror
 /// Website origin derived from [apiBase] (strips a trailing `/api/v1`).
 String siteOriginFor(String base) => base.replaceFirst(RegExp(r'/api/v1/?$'), '').replaceFirst(RegExp(r'/$'), '');
 final siteOrigin = siteOriginFor(apiBase);
+
+/// [base] may be used for API calls: always https in release builds. Debug and profile builds may also use
+/// plain http for a local development server (e.g. the emulator's 10.0.2.2).
+bool apiBaseAllowed(String base, {bool release = kReleaseMode}) {
+  final u = Uri.tryParse(base);
+  if (u == null || u.host.isEmpty) return false;
+  return u.scheme == 'https' || (!release && u.scheme == 'http');
+}
 
 class ApiException implements Exception {
   ApiException(this.message, {this.code, this.status, this.fieldErrors = const {}});
@@ -37,6 +46,8 @@ class ApiClient {
         retryDelay = dio == null ? const Duration(milliseconds: 800) : Duration.zero,
         hasInternet = dio == null ? _probeInternet : _assumeOffline,
         dio = dio ?? Dio(BaseOptions(baseUrl: apiBase, connectTimeout: const Duration(seconds: 20), receiveTimeout: const Duration(seconds: 45), headers: {'Accept': 'application/json'})) {
+    // A release build with a non-https API_BASE would send the sign-in token in clear text: refuse to start.
+    if (dio == null && !apiBaseAllowed(apiBase)) throw StateError('API_BASE must be an https URL: $apiBase');
     this.dio.interceptors.add(InterceptorsWrapper(onRequest: (o, h) async {
       final t = await token();
       if (t != null) o.headers['Authorization'] = 'Bearer $t';
@@ -77,9 +88,28 @@ class ApiClient {
   /// App language (e.g. `hi`), sent as `Accept-Language`. Null lets the server decide.
   String? locale;
 
-  Future<String?> token() => _storage.read(key: _tokenKey);
+  /// The saved bearer token, or null. Secure storage that cannot be read (for example a copy restored from a
+  /// backup whose Keystore key is gone: "Failed to unwrap key") is wiped, so the app opens on sign-in instead of
+  /// failing on every start.
+  Future<String?> token() async {
+    try {
+      return await _storage.read(key: _tokenKey);
+    } catch (_) {
+      try {
+        await _storage.deleteAll();
+      } catch (_) {/* nothing more we can do; the user signs in again */}
+      return null;
+    }
+  }
+
   Future<void> saveToken(String t) => _storage.write(key: _tokenKey, value: t);
-  Future<void> clearToken() => _storage.delete(key: _tokenKey);
+
+  /// Forgets the bearer token. Never throws: sign-out must always complete.
+  Future<void> clearToken() async {
+    try {
+      await _storage.delete(key: _tokenKey);
+    } catch (_) {/* token() treats unreadable storage as signed out */}
+  }
 
   /// The saved app language, or null when none was chosen (or storage is unavailable).
   Future<String?> savedLocale() async {

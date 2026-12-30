@@ -13,12 +13,17 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 
-/** Delivers one stored notification by email, push and WhatsApp. Each channel is attempted once per job run. */
+/**
+ * Delivers one stored notification by email, push and WhatsApp. Each channel is recorded as soon as it was tried,
+ * so a retry (after a timeout or a crash) never sends the same email, push or WhatsApp message twice.
+ */
 class DeliverNotification implements ShouldQueue
 {
     use Queueable;
 
     public int $tries = 3;
+
+    public int $timeout = 120;
 
     public function __construct(public int $notificationId) {}
 
@@ -31,6 +36,9 @@ class DeliverNotification implements ShouldQueue
         }
         $done = json_decode($n->channels ?? '{}', true) ?: [];
         $text = $n->body.($n->link ? "\n\n".$n->link : '');
+        $save = function () use (&$done, $n): void {
+            DB::table('user_notifications')->where('id', $n->id)->update(['channels' => json_encode($done), 'updated_at' => now()]);
+        };
 
         if (! isset($done['email'])) {
             if (! $u->email) {
@@ -46,6 +54,7 @@ class DeliverNotification implements ShouldQueue
                     $log->record('email', 'smtp', 'notice:'.$n->kind, $u->email, false, null, mb_substr($e->getMessage(), 0, 200), $started);
                 }
             }
+            $save();
         }
 
         if (! isset($done['push'])) {
@@ -71,6 +80,7 @@ class DeliverNotification implements ShouldQueue
                 }
                 $done['push'] = $sent ? 'sent:'.$sent : 'failed';
             }
+            $save();
         }
         if (! isset($done['whatsapp'])) {
             $wa = app(WhatsAppConfig::class);
@@ -81,7 +91,7 @@ class DeliverNotification implements ShouldQueue
             } else {
                 $done['whatsapp'] = app(WhatsAppGateway::class)->sendToUser((int) $u->id, '*'.$n->title."*\n".$n->body.($n->link ? "\n".$n->link : ''), 'notice:'.$n->kind) ? 'sent' : 'failed';
             }
+            $save();
         }
-        DB::table('user_notifications')->where('id', $n->id)->update(['channels' => json_encode($done), 'updated_at' => now()]);
     }
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:intl/date_symbol_data_local.dart';
 
 import 'api/api_client.dart';
 import 'api/app_analytics.dart';
@@ -36,12 +37,20 @@ final messengerKey = GlobalKey<ScaffoldMessengerState>();
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   ArjMotion.enabled = true; // slow zodiac-wheel turn (off in tests so pumpAndSettle can finish)
+  unawaited(initializeDateFormatting().catchError((Object _) {})); // month and day names in the app language
   final state = AppState(ApiClient());
+  // When the session ends (sign-out, 401, account deleted), close every screen above home: they show the
+  // previous account's orders, wallet or reports. Home then switches to the sign-in screen.
+  state.addSignedOutListener(() => navigatorKey.currentState?.popUntil((r) => r.isFirst));
+  // Back in the foreground: re-read Admin › Mobile app (maintenance, minimum version) and retry the profile.
+  AppLifecycleListener(onResume: () => unawaited(state.onResume()));
   final boot = state.bootstrap();
   runApp(ArjApp(state: state, navigatorKey: navigatorKey, messengerKey: messengerKey));
   final push = PushService(state, navigatorKey, messengerKey: messengerKey, targetBuilder: (kind, ref) => screenForTarget(state, kind, ref));
   // Meta (push config) loads after the session; push failures are swallowed inside start().
-  unawaited(boot.then((_) => push.start()).catchError((Object _) {}));
+  unawaited(boot.then((_) => push.start()).catchError((Object e, StackTrace s) {
+    FlutterError.reportError(FlutterErrorDetails(exception: e, stack: s, library: 'push start'));
+  }));
 }
 
 class ArjApp extends StatelessWidget {
@@ -70,9 +79,13 @@ class ArjApp extends StatelessWidget {
           supportedLocales: [for (final l in AppState.localeNames.keys) Locale(l)],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           // No guest mode: the app opens on the OTP sign-in until the customer is signed in.
-          home: ListenableBuilder(listenable: state, builder: (_, _) => !state.ready
-              ? const _Splash()
-              : state.signedIn ? HomeShell(state: state) : SignInScreen(state: state, gate: true)),
+          // Admin › Mobile app can put the app into maintenance or require an update; that applies before sign-in too.
+          home: ListenableBuilder(listenable: state, builder: (_, _) {
+            if (!state.ready) return const _Splash();
+            if (state.maintenanceMessage != null) return AppGateScreen.maintenance(state: state);
+            if (state.updateRequired) return AppGateScreen.update(state: state);
+            return state.signedIn ? HomeShell(state: state) : SignInScreen(state: state, gate: true);
+          }),
         ),
       );
 }
@@ -102,7 +115,8 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
-    // First start after install: ask for notifications, camera, microphone and Bluetooth once.
+    // First start after install: ask for notifications once. Camera, microphone and Bluetooth are asked when a
+    // call or palm photo needs them.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(AppPermissions.askOnce(context));
     });
@@ -150,9 +164,6 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    // Admin › Mobile app can put the app into maintenance or require an update.
-    if (widget.state.maintenanceMessage != null) return AppGateScreen.maintenance(state: widget.state);
-    if (widget.state.updateRequired) return AppGateScreen.update(state: widget.state);
     final pages = [
       HomeTab(state: widget.state, onOpenServices: () => _selectTab(1)),
       ServicesScreen(state: widget.state),
@@ -219,7 +230,7 @@ class _HomeShellState extends State<HomeShell> {
             icon: Badge(isLabelVisible: widget.state.unread > 0, label: Text(tr('${widget.state.unread}')), child: const Icon(Icons.person_outline)),
             selectedIcon: Badge(isLabelVisible: widget.state.unread > 0, label: Text(tr('${widget.state.unread}')), child: const Icon(Icons.person)),
             label: tr('Account'),
-            tooltip: trn(widget.state.unread > 0 ? 'Account, ${widget.state.unread} unread notifications' : 'Account'),
+            tooltip: widget.state.unread > 0 ? tr('Account, {0} unread notifications', [widget.state.unread]) : tr('Account'),
           ),
           NavigationDestination(icon: Icon(Icons.menu), label: tr('More')),
         ],
@@ -352,9 +363,13 @@ class _HomeTabState extends State<HomeTab> {
       final now = DateTime.now();
       final date = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final d = (await state.api.get('/panchang', query: {'date': date, 'place_id': '1260086'}))['data'] as Map;
-      String name(Object? v) => v is Map ? '${v['name'] ?? ''}' : '${v ?? ''}';
-      final parts = [name(d['tithi']), name(d['nakshatra'])].where((x) => x.isNotEmpty && x != 'null').toList();
-      if (mounted && parts.isNotEmpty) setState(() => _today = parts.join(' · '));
+      // GET /panchang → data.angas.{tithi,nakshatra}: lists of {name, index, ends}; the first is at sunrise.
+      String first(String k) {
+        final l = (d['angas'] as Map?)?[k];
+        return l is List && l.isNotEmpty && l.first is Map ? '${(l.first as Map)['name'] ?? ''}' : '';
+      }
+      final parts = [first('tithi'), first('nakshatra')].where((x) => x.isNotEmpty && x != 'null').toList();
+      if (mounted && parts.isNotEmpty) setState(() => _today = parts.map(tr).join(' · '));
     } catch (_) {/* greeting shows the date only */}
   }
 
@@ -527,8 +542,6 @@ class _HomeTabState extends State<HomeTab> {
     );
     final first = '${state.user?['name'] ?? ''}'.trim().split(' ').first;
     final now = DateTime.now();
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     final greeting = Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
       decoration: BoxDecoration(
@@ -540,9 +553,9 @@ class _HomeTabState extends State<HomeTab> {
       child: Row(children: [
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(tr(first.isEmpty ? 'Namaste 🙏' : 'Namaste, $first 🙏'), style: tt.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+            Text(first.isEmpty ? tr('Namaste 🙏') : tr('Namaste, {0} 🙏', [first]), style: tt.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
-            Text(tr('${days[now.weekday - 1]}, ${now.day} ${months[now.month - 1]}${_today == null ? '' : ' · $_today'}'), style: const TextStyle(color: ArjColors.ink600, fontSize: 13)),
+            Text('${formatDateLocal(now, 'EEEE, d MMM')}${_today == null ? '' : ' · ${tr(_today!)}'}', style: const TextStyle(color: ArjColors.ink600, fontSize: 13)),
           ]),
         ),
         IconButton.filledTonal(tooltip: tr("Today's Panchang"), onPressed: () => _push(() => PanchangScreen(state: state)), icon: const Icon(Icons.wb_sunny_outlined, color: ArjColors.gold700)),
@@ -580,6 +593,9 @@ class _HomeTabState extends State<HomeTab> {
       ),
     );
     final eco = _ecosystem;
+    // Horizontal strips have a fixed height; the text part grows with the phone's font size so cards never overflow.
+    final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 3.0);
+    double stripHeight(double fixed, double text) => fixed + text * textScale;
     final sections = <String, List<Widget>>{
       'greeting': [greeting],
       'quick': [const SizedBox(height: 14), quickRow],
@@ -602,7 +618,7 @@ class _HomeTabState extends State<HomeTab> {
         if (_featured.isNotEmpty) ...[
           const SectionTitle('Popular services', eyebrow: 'Most booked'),
           SizedBox(
-            height: 226,
+            height: stripHeight(150, 76),
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: _featured.length,
@@ -680,7 +696,7 @@ class _HomeTabState extends State<HomeTab> {
             TextButton(onPressed: () => _push(() => StoreScreen(state: state)), child: Text(tr('See all'))),
           ]),
           SizedBox(
-            height: 236,
+            height: stripHeight(160, 76),
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: _products.length,
@@ -697,7 +713,7 @@ class _HomeTabState extends State<HomeTab> {
             TextButton(onPressed: () => _push(() => BlogScreen(state: state)), child: Text(tr('See all'))),
           ]),
           SizedBox(
-            height: 290,
+            height: stripHeight(190, 100),
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: _articles.length,

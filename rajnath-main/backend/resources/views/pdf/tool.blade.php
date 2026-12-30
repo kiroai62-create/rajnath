@@ -64,7 +64,8 @@
     @if (! empty($display['note']))<p class="note">{{ $display['note'] }}</p>@endif
 
     @if (trim((string) $t['closing']) !== '')<p class="closing">{{ $t['closing'] }}</p>@endif
-    @include('pdf.partials.branding', ['b' => $branding, 'cta' => (bool) ($t['show_cta'] ?? true), 'showContact' => ! $t['show_contact']])
+    @include('pdf.partials.branding', ['b' => $branding, 'cta' => (bool) ($t['show_cta'] ?? true), 'showContact' => false])
+    {{-- Contact details are printed once, in the footer below, and only when the template says so. --}}
     <div class="foot">
         @if (trim((string) $t['disclaimer']) !== ''){{ $t['disclaimer'] }}<br>@endif
         @if ($t['show_contact'] && $contact){{ $brand }} · {{ implode(' · ', $contact) }}@endif

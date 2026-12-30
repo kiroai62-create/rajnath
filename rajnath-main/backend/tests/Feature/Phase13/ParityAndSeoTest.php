@@ -33,6 +33,7 @@ class ParityAndSeoTest extends TestCase
     private function customer(string $email = 'asha@example.com'): User
     {
         $u = new User(['name' => 'Asha', 'email' => $email]);
+        $u->email_verified_at = now();   // signed in by email code
         $u->save();
 
         return $u;
@@ -80,7 +81,10 @@ class ParityAndSeoTest extends TestCase
         $u = $this->customer();
         $this->customer('taken@example.com');
         $t = $this->token($u);
-        $this->withToken($t)->postJson('/api/v1/me/contact', ['contact' => 'taken@example.com'])->assertUnprocessable()->assertJsonValidationErrors('contact');
+        // A taken address gets a code too (no account-existence leak) but is refused when confirmed.
+        $taken = $this->withToken($t)->postJson('/api/v1/me/contact', ['contact' => 'taken@example.com'])->assertOk()->json('data.challenge');
+        $this->withToken($t)->postJson('/api/v1/me/contact/confirm', ['challenge' => $taken, 'code' => $this->lastCode()])->assertUnprocessable();
+        $this->assertSame('asha@example.com', $u->fresh()->email);
         $challenge = $this->withToken($t)->postJson('/api/v1/me/contact', ['contact' => 'New@Example.com'])->assertOk()->json('data.challenge');
         $this->withToken($t)->postJson('/api/v1/me/contact/confirm', ['challenge' => $challenge, 'code' => '000000'])->assertUnprocessable()->assertJsonValidationErrors('code');
         $this->assertSame('asha@example.com', $u->fresh()->email);

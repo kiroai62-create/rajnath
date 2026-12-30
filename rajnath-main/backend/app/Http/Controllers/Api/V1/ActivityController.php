@@ -86,7 +86,7 @@ class ActivityController extends Controller
         $order = DB::table('orders')->find($row->order_id);
         $due = $order ? PaymentPlan::balanceDue($order) : 0;
 
-        return ['balance_due_minor' => $due, 'unlocked' => $due === 0, 'order_ref' => $order?->ref];
+        return ['balance_due_minor' => $due, 'unlocked' => PaymentPlan::unlocked($order), 'order_ref' => $order?->ref];
     }
 
     private function palm(object $p): array
@@ -104,7 +104,7 @@ class ActivityController extends Controller
 
     public function palms(Request $r): JsonResponse
     {
-        return response()->json(['data' => DB::table('palm_readings')->where('user_id', $r->user()->id)->orderByDesc('id')->get()->map(fn ($p) => $this->palm($p))]);
+        return response()->json(['data' => DB::table('palm_readings')->where('user_id', $r->user()->id)->orderByDesc('id')->limit(100)->get()->map(fn ($p) => $this->palm($p))]);
     }
 
     public function palmShow(Request $r, string $ref): JsonResponse
@@ -143,7 +143,7 @@ class ActivityController extends Controller
 
     public function reports(Request $r): JsonResponse
     {
-        return response()->json(['data' => DB::table('report_jobs')->where('user_id', $r->user()->id)->orderByDesc('id')->get()->map(fn ($j) => $this->report($j))]);
+        return response()->json(['data' => DB::table('report_jobs')->where('user_id', $r->user()->id)->orderByDesc('id')->limit(100)->get()->map(fn ($j) => $this->report($j))]);
     }
 
     public function reportShow(Request $r, string $ref): JsonResponse
@@ -176,7 +176,7 @@ class ActivityController extends Controller
 
     public function pujas(Request $r): JsonResponse
     {
-        return response()->json(['data' => DB::table('puja_bookings')->where('user_id', $r->user()->id)->orderByDesc('id')->get()->map(fn ($b) => $this->puja($b))]);
+        return response()->json(['data' => DB::table('puja_bookings')->where('user_id', $r->user()->id)->orderByDesc('id')->limit(100)->get()->map(fn ($b) => $this->puja($b))]);
     }
 
     public function pujaShow(Request $r, string $ref): JsonResponse

@@ -43,7 +43,7 @@ void main() {
     expect(s.updateAvailable, true);
   });
 
-  testWidgets('maintenance and forced update replace the app screens', (tester) async {
+  testWidgets('maintenance and forced update replace the app screens, before sign-in too', (tester) async {
     final state = AppState(fakeApi({}, FakeStorage()));
     await state.bootstrap();
     state.meta = {'app': {'maintenance': {'on': true, 'message': 'Back at 6 pm'}}};

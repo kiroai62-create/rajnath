@@ -74,21 +74,60 @@ class SafeImage
         if ($info[0] < 400 || $info[1] < 400) {
             throw ValidationException::withMessages([$field => 'The photo is too small. Please take a clearer, closer photo (at least 400×400 pixels).']);
         }
-        if ($info[0] * $info[1] > 40_000_000) {
-            throw ValidationException::withMessages([$field => 'The photo resolution is too large.']);
+        if (self::maxPixels() < $info[0] * $info[1]) {
+            throw ValidationException::withMessages([$field => 'The photo resolution is too large. Please send a smaller photo (for example a screenshot of it, or the "large" size from your phone).']);
         }
         $src = @imagecreatefromstring((string) file_get_contents($file->getRealPath()));
         if (! $src) {
             throw ValidationException::withMessages([$field => 'This photo could not be read. Please try another.']);
         }
+        // Shrink first and free the full-size decode, then rotate the small copy: only one full-size bitmap is ever
+        // in memory.
+        if (max(imagesx($src), imagesy($src)) > self::MAX_SIDE) {
+            $small = self::resize($src, self::MAX_SIDE);
+            imagedestroy($src);
+            $src = $small;
+        }
         if ($info[2] === IMAGETYPE_JPEG && function_exists('exif_read_data')) {
-            $o = @exif_read_data($file->getRealPath())['Orientation'] ?? 1;
-            $src = match ((int) $o) {
-                3 => imagerotate($src, 180, 0), 6 => imagerotate($src, -90, 0), 8 => imagerotate($src, 90, 0), default => $src
+            $o = (int) (@exif_read_data($file->getRealPath())['Orientation'] ?? 1);
+            $angle = match ($o) {
+                3 => 180, 6 => -90, 8 => 90, default => 0
             };
+            if ($angle !== 0 && ($rotated = imagerotate($src, $angle, 0))) {
+                imagedestroy($src);
+                $src = $rotated;
+            }
         }
 
         return $src;
+    }
+
+    /**
+     * Largest photo (in pixels) that can be decoded within PHP's memory limit: GD needs about 5 bytes a pixel, and
+     * room is kept for the resized copy and the rest of the request. Never more than 40 megapixels.
+     */
+    public static function maxPixels(): int
+    {
+        $limit = self::bytes((string) ini_get('memory_limit'));
+        if ($limit <= 0) {
+            return 40_000_000;
+        }
+        $free = $limit - memory_get_usage(true) - 48 * 1024 * 1024;
+
+        return (int) max(4_000_000, min(40_000_000, intdiv(max(0, $free), 5)));
+    }
+
+    private static function bytes(string $v): int
+    {
+        $v = trim($v);
+        if ($v === '' || $v === '-1') {
+            return -1;
+        }
+        $n = (int) $v;
+
+        return match (strtolower(substr($v, -1))) {
+            'g' => $n * 1024 ** 3, 'm' => $n * 1024 ** 2, 'k' => $n * 1024, default => $n,
+        };
     }
 
     private static function resize(GdImage $src, int $maxSide): GdImage

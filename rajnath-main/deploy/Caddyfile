@@ -1,27 +1,52 @@
 {$DOMAIN} {
 	encode zstd gzip
 	root * /srv/public
-	# Static files first; everything else goes to Laravel (PHP-FPM in the "app" container).
-	@static file
-	handle @static {
-		header /build/* Cache-Control "public, max-age=31536000, immutable"
-		# uploaded photos get a new file name on every upload, so they can be cached for long
-		header /uploads/* Cache-Control "public, max-age=2592000"
-		file_server
-	}
-	# private folders are never served as files
-	@private path /uploads/*.php /storage/* /.env* /.git* /.svn* /.htaccess /.htpasswd /wp-* /xmlrpc.php /phpmyadmin* /vendor/* /cgi-bin/* /*.sql /*.bak
-	respond @private 404
 	header {
 		-Server
 		-X-Powered-By
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	}
-	php_fastcgi app:9000 {
-		root /var/www/backend/public
-	}
 	request_body {
 		max_size 100MB
+	}
+
+	# Private paths: always 404, whether or not such a file exists in /srv/public.
+	@private path /uploads/*.php /storage/* /.env* /.git* /.svn* /.htaccess /.htpasswd /wp-* /xmlrpc.php /phpmyadmin* /vendor/* /cgi-bin/* /*.sql /*.bak
+	# any other dotfile or dot-folder, except /.well-known/ (security.txt is answered by Laravel)
+	@dotfile {
+		path_regexp /\.
+		not path /.well-known/*
+	}
+	# Existing static files. PHP files, dotfiles and directory paths (ending in /) are never served
+	# as files. "/" never matches `file` (Caddy does not treat the site root as a file), so the
+	# homepage, like every other page, goes to Laravel below.
+	@static {
+		file
+		not path *.php */
+		not path_regexp dotfile /\.
+	}
+	# `route` keeps this order: the private rules first, then static files.
+	route {
+		respond @private 404
+		respond @dotfile 404
+		handle @static {
+			# Laravel's security headers do not reach static responses, so the basic ones are set here.
+			header X-Content-Type-Options nosniff
+			header Cross-Origin-Resource-Policy same-site
+			header Referrer-Policy strict-origin-when-cross-origin
+			header /build/* Cache-Control "public, max-age=31536000, immutable"
+			# uploaded photos get a new file name on every upload, so they can be cached for long
+			header /uploads/* Cache-Control "public, max-age=2592000"
+			# an uploaded file is never run as a page, even if a browser is tricked into opening one
+			header /uploads/* Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
+			file_server {
+				hide .* *.php
+			}
+		}
+	}
+	# Everything else goes to Laravel (PHP-FPM in the "app" container, over the shared unix socket).
+	php_fastcgi unix//run/php/php-fpm.sock {
+		root /var/www/backend/public
 	}
 	log {
 		output stdout

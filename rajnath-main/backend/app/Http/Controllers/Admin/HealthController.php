@@ -11,6 +11,7 @@ use App\Domain\Payments\Invoices;
 use App\Domain\Payments\Razorpay;
 use App\Domain\Practitioners\RazorpayX;
 use App\Domain\Store\Shiprocket;
+use App\Domain\WhatsApp\WhatsAppConfig;
 use App\Http\Controllers\Controller;
 use App\Support\Pdf\Pdf;
 use Carbon\CarbonImmutable;
@@ -56,6 +57,11 @@ class HealthController extends Controller
             $ran = DB::table('migrations')->count();
 
             return $ran >= $files ? ['ok', "Connected · $ran migrations applied"] : ['fail', ($files - $ran).' migrations not applied (run php artisan migrate)'];
+        });
+        $add('WhatsApp incoming messages', function () {
+            $warn = app(WhatsAppConfig::class)->inboundWarning();
+
+            return $warn ? ['warn', $warn] : ['ok', 'Incoming messages can be verified (or WhatsApp is not in Cloud mode)'];
         });
         $add('Cache', function () {
             Cache::put('health.probe', 1, 10);

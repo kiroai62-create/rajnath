@@ -5,15 +5,17 @@ namespace App\Http\Controllers\Web;
 use App\Domain\Identity\CustomerAuth;
 use App\Domain\Identity\Otp\OtpException;
 use App\Domain\Identity\Otp\OtpService;
+use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\SetLocale;
 use App\Models\BirthProfile;
 use App\Models\Enquiry;
-use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -81,10 +83,8 @@ class AccountController extends Controller
     {
         $data = $request->validate(['contact' => ['required', 'string', 'max:190']]);
         ['channel' => $ch, 'destination' => $dest] = CustomerAuth::parseIdentifier($data['contact']);
-        $other = User::where($ch === 'email' ? 'email' : 'phone_e164', $dest)->where('id', '!=', $request->user()->id)->exists();
-        if ($other) {
-            throw ValidationException::withMessages(['contact' => 'This '.($ch === 'email' ? 'email' : 'number').' is already used by another account.']);
-        }
+        // No "already used" check here: a code is sent either way, so this form does not reveal who has an
+        // account. Confirming refuses a contact another account has verified.
         try {
             $ref = $this->otp->issue($ch, $dest, 'change_contact', $request->ip(), $request->user()->id);
         } catch (OtpException $e) {
@@ -95,7 +95,7 @@ class AccountController extends Controller
         return back()->with('contact_pending', $this->otp->maskedDestination($ref));
     }
 
-    public function confirmContactChange(Request $request): RedirectResponse
+    public function confirmContactChange(Request $request, CustomerAuth $auth): RedirectResponse
     {
         $ref = $request->session()->get('contact_otp_ref');
         $code = $request->validate(['contact_code' => ['required', 'string', 'max:10']])['contact_code'];
@@ -109,11 +109,13 @@ class AccountController extends Controller
         }
         $u = $request->user();
         abort_unless((int) $c['user_id'] === $u->id, 403);
-        DB::transaction(function () use ($u, $c) {
+        DB::transaction(function () use ($u, $c, $auth) {
             $col = $c['channel'] === 'email' ? 'email' : 'phone_e164';
-            if (User::where($col, $c['destination'])->where('id', '!=', $u->id)->lockForUpdate()->exists()) {
-                throw ValidationException::withMessages(['contact_code' => 'This address was just taken by another account.']);
+            if (CustomerAuth::contactTaken($c['channel'], $c['destination'], $u->id, lock: true)) {
+                throw ValidationException::withMessages(['contact_code' => 'This '.($c['channel'] === 'email' ? 'email' : 'number').' is already used by another account.']);
             }
+            // The code proved the contact is this customer's: an unverified copy on another account is removed.
+            $auth->releaseUnverified($c['channel'], $c['destination'], $u->id);
             $u->forceFill([$col => $c['destination'], ($c['channel'] === 'email' ? 'email_verified_at' : 'phone_verified_at') => now()])->save();
         });
         $request->session()->forget('contact_otp_ref');
@@ -140,6 +142,8 @@ class AccountController extends Controller
         abort_if($id === $request->session()->getId(), 422, 'Use Sign out to end this session.');
         $n = DB::table('sessions')->where('user_id', $request->user()->id)->where('id', $id)->delete();
         abort_unless($n, 404);
+        // The signed-out browser may hold a "remember me" cookie: invalidate them all and re-issue this one.
+        $this->cycleRememberToken($request);
         $this->audit->record('customer.session_revoked', $request->user(), [], $request->user());
 
         return back()->with('status', 'That browser has been signed out.');
@@ -147,6 +151,7 @@ class AccountController extends Controller
 
     public function revokeToken(Request $request, int $id): RedirectResponse
     {
+        NotificationController::forgetPushTokens($request->user()->id, [$id]);
         $n = $request->user()->tokens()->whereKey($id)->delete();
         abort_unless($n, 404);
         $this->audit->record('customer.device_revoked', $request->user(), ['token_id' => $id], $request->user());
@@ -158,9 +163,24 @@ class AccountController extends Controller
     {
         $u = $request->user();
         DB::table('sessions')->where('user_id', $u->id)->where('id', '!=', $request->session()->getId())->delete();
+        DB::table('push_tokens')->where('user_id', $u->id)->delete();
         $u->tokens()->delete();
+        $this->cycleRememberToken($request);
         $this->audit->record('customer.signed_out_everywhere', $u, [], $u);
 
         return back()->with('status', 'All other browsers and app devices have been signed out.');
+    }
+
+    /**
+     * A new remember token makes every "remember me" cookie invalid (a deleted session would otherwise sign
+     * itself back in from it). This browser gets a fresh cookie so it stays signed in.
+     */
+    private function cycleRememberToken(Request $request): void
+    {
+        $u = $request->user();
+        $u->setRememberToken(Str::random(60));
+        $u->save();
+        Auth::guard('web')->login($u, remember: true);
+        $request->session()->regenerate();
     }
 }

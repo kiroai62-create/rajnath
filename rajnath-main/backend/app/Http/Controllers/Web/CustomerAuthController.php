@@ -65,11 +65,10 @@ class CustomerAuthController extends Controller
             return redirect()->route('account.sign-in');
         }
         $c = DB::table('otp_challenges')->where('ref', $ref)->first();
-        $dest = \Illuminate\Support\Facades\Crypt::decryptString($c->destination);
 
+        // The same form for new and existing customers: the page never shows whether an account exists.
         return view('account.auth.verify', [
             'masked' => $masked, 'channel' => $c->channel,
-            'isNew' => ! $this->auth->findByContact($c->channel, $dest),
             'resendIn' => $this->otp->secondsUntilResend($ref),
         ]);
     }

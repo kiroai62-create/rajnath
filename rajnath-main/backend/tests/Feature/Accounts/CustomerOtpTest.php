@@ -37,7 +37,8 @@ class CustomerOtpTest extends TestCase
     {
         Mail::fake();
         $this->post('/account/sign-in', ['identifier' => 'Asha@Example.com'])->assertRedirect('/account/verify');
-        $this->get('/account/verify')->assertOk()->assertSee('as••@example.com', false)->assertSee('Create account');
+        // The same form for everyone (no account enumeration): name and terms are asked, needed only for a new account.
+        $this->get('/account/verify')->assertOk()->assertSee('as••@example.com', false)->assertSee('New here?')->assertSee('Continue');
         $code = $this->sentEmailCode();
 
         // Terms must be accepted, and a missing tick does not burn the code.
@@ -162,9 +163,10 @@ class CustomerOtpTest extends TestCase
     {
         Mail::fake();
         $c = new User(['name' => 'Old', 'email' => 'old@example.com']);
+        $c->email_verified_at = now();
         $c->save();
         $this->post('/account/sign-in', ['identifier' => 'old@example.com']);
-        $this->get('/account/verify')->assertSee('Sign in')->assertDontSee('Create account');
+        $this->get('/account/verify')->assertSee('Continue')->assertDontSee('Create account');
         $this->post('/account/verify', ['code' => $this->sentEmailCode()])->assertRedirect();
         $this->assertAuthenticatedAs($c);
         $this->assertSame(1, User::count());
@@ -184,6 +186,7 @@ class CustomerOtpTest extends TestCase
     {
         Mail::fake();
         $c = new User(['name' => 'Sus', 'email' => 'sus@example.com']);
+        $c->email_verified_at = now();
         $c->status = 'suspended';
         $c->save();
         $this->post('/account/sign-in', ['identifier' => 'sus@example.com']);

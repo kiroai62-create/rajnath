@@ -187,16 +187,26 @@ class WebsiteAndCatalogueTest extends TestCase
         $c = new User(['name' => 'P', 'phone_e164' => '+919835258203']);
         $c->save();
         $taken = new User(['name' => 'T', 'email' => 'taken@example.com']);
+        $taken->email_verified_at = now();
         $taken->save();
-        $this->actingAs($c)->post('/account/contact', ['contact' => 'taken@example.com'])->assertSessionHasErrors('contact');
+        $lastCode = function () {
+            $code = null;
+            Mail::assertSent(OtpMail::class, function ($m) use (&$code) {
+                $code = $m->code;
+
+                return true;
+            });
+
+            return $code;
+        };
+        // A code is sent either way (the form does not reveal who has an account); confirming refuses a verified one.
+        $this->actingAs($c)->post('/account/contact', ['contact' => 'taken@example.com'])->assertSessionHas('contact_pending');
+        $this->post('/account/contact/confirm', ['contact_code' => $lastCode()])->assertSessionHasErrors('contact_code');
+        $this->assertSame($taken->id, User::where('email', 'taken@example.com')->value('id'));
+        Mail::fake();
         $this->post('/account/contact', ['contact' => 'new@example.com'])->assertSessionHas('contact_pending');
         $this->assertNull($c->fresh()->email);
-        $code = null;
-        Mail::assertSent(OtpMail::class, function ($m) use (&$code) {
-            $code = $m->code;
-
-            return true;
-        });
+        $code = $lastCode();
         $this->post('/account/contact/confirm', ['contact_code' => $code])->assertSessionHas('status');
         $this->assertSame('new@example.com', $c->fresh()->email);
         $this->assertNotNull($c->fresh()->email_verified_at);

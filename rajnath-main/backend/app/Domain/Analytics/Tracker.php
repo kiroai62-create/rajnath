@@ -219,6 +219,24 @@ class Tracker
     }
 
     /**
+     * Stores several events in one INSERT. Never throws.
+     *
+     * @param  array<int, array<string, mixed>>  $rows  columns of analytics_events (each row has the same keys)
+     */
+    public function recordMany(string $channel, array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+        try {
+            DB::table('analytics_events')->insert(array_map(fn (array $data) => array_merge(['occurred_at' => now(), 'channel' => $channel],
+                array_map(fn ($v) => is_string($v) ? mb_substr($v, 0, 300) : $v, $data)), $rows));
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
+    /**
      * Common columns for a website request.
      *
      * @return array<string, mixed>

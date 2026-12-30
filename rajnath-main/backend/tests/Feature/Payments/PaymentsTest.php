@@ -302,7 +302,7 @@ class PaymentsTest extends TestCase
         $this->travel(2)->days();
         $this->fakeRazorpay(['order_T1' => ['id' => 'pay_L', 'amount' => 210000, 'status' => 'captured', 'method' => 'card']]);
         $s = app(Reconciler::class)->run();
-        $this->assertSame(['checked' => 2, 'applied' => 1, 'cancelled' => 1, 'ledger_problems' => 0], $s);
+        $this->assertSame(['checked' => 2, 'applied' => 1, 'cancelled' => 1, 'errors' => 0, 'ledger_problems' => 0], $s);
         $this->assertSame(['paid', 'cancelled'], DB::table('orders')->orderBy('id')->pluck('status')->all());
     }
 

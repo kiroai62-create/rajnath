@@ -63,11 +63,14 @@ This repository contains only the files needed to run and rebuild the platform.
    - Push notifications (Firebase), Calling (LiveKit / Zoom / Google Meet)
 7. **Before going live:** publish the Refund and Shipping policies (Admin › Legal pages), set real stock
    (Admin › Store), and check the office hours (Admin › Bookings).
-8. **Daily backup:** add the cron line printed at the end of the install (`deploy/backup.sh`); copy
-   `/opt/arj-backups` off the server regularly (for example to S3).
+8. **Daily backup:** the install sets up a nightly encrypted backup (`/etc/cron.d/arj-backup`, files in
+   `/opt/arj-backups`). **Copy the key `/etc/arj/backup.key` into your password manager**: without it no backup can
+   be restored. Add an off-server copy as described in `docs/ops/vps-deployment.md` §3.
 
 **Updating later:** download the new ZIP, unpack it over the old folder (keep `deploy/.env.production`), then run
-`deploy/deploy.sh`. It backs up, rebuilds, migrates and restarts. More detail: `docs/ops/vps-deployment.md`.
+`bash deploy/deploy.sh`. It rebuilds, puts the site in maintenance mode, takes an encrypted backup, migrates,
+restarts, switches the site back on and checks it. If something fails it prints how to roll back.
+More detail: `docs/ops/vps-deployment.md`.
 
 ## Android app
 

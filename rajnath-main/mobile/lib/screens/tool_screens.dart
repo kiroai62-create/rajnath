@@ -74,7 +74,7 @@ class _ToolsTabState extends State<ToolsTab> {
           future: _tools,
           builder: (context, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(semanticsLabel: 'Loading calculators')));
+              return Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(semanticsLabel: tr('Loading calculators'))));
             }
             if (snap.hasError) {
               final e = snap.error;
@@ -204,13 +204,14 @@ class _ToolScreenState extends State<ToolScreen> {
     setState(() { _busy = true; _display = null; _pdfUrl = null; });
     try {
       final r = unwrap(await widget.state.api.post('/tools/$_slug', body));
+      if (!mounted) return;
       setState(() {
         _display = (r['display'] as Map?)?.cast<String, dynamic>() ?? const {'sections': []};
         _pdfUrl = r['pdf_url'] is String ? r['pdf_url'] as String : null;
       });
     } on ApiException catch (e) {
       const shown = {'name', 'partner', 'plate', 'year', 'birth_date', 'a_name', 'b_name'};
-      setState(() => _errors = {...e.fieldErrors, if (!e.fieldErrors.keys.any(shown.contains)) '_': e.message});
+      if (mounted) setState(() => _errors = {...e.fieldErrors, if (!e.fieldErrors.keys.any(shown.contains)) '_': e.message});
     } finally {
       if (mounted) setState(() => _busy = false);
     }

@@ -25,7 +25,7 @@ class RequireStepUp
             } else {
                 $request->session()->put('url.intended', url()->previous());
                 // Keep what was typed (never passwords, keys or tokens), so the form is filled in again after the check.
-                $keep = collect($request->except(['_token', '_method']))->reject(fn ($v, $k) => preg_match('/pass|secret|key|token|code|otp/i', (string) $k))->all();
+                $keep = collect($request->except(['_token', '_method']))->reject(fn ($v, $k) => preg_match('/password|secret|_key$|^key$|token$|^code$|otp/i', (string) $k))->all();
                 $request->session()->put('step_up_input', $keep);
             }
 

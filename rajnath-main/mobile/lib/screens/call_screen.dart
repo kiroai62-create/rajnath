@@ -25,6 +25,15 @@ const _videoPublish = lk.VideoPublishOptions(
 const _retrySeconds = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30];
 
 /// In-app consultation call (LiveKit). Token from `POST /bookings/{ref}/call-token`.
+
+/// The server keeps at most 200 characters of a call-log detail (and rejects longer ones), while WebRTC error
+/// texts are often longer: keep the first 200 characters (whole characters, never half an emoji).
+String? callEventDetail(String? detail) {
+  if (detail == null) return null;
+  final chars = detail.runes;
+  return chars.length <= 200 ? detail : String.fromCharCodes(chars.take(200));
+}
+
 class CallScreen extends StatefulWidget {
   const CallScreen({super.key, required this.api, required this.bookingRef, required this.title});
   final ApiClient api;
@@ -79,7 +88,7 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
 
   /// Call log for Admin › Bookings (best effort).
   void _report(String event, [String? detail]) {
-    unawaited(widget.api.post('/bookings/${widget.bookingRef}/call-event', {'event': event, 'detail': detail}).then((_) {}, onError: (Object _) {}));
+    unawaited(widget.api.post('/bookings/${widget.bookingRef}/call-event', {'event': event, 'detail': callEventDetail(detail)}).then((_) {}, onError: (Object _) {}));
   }
 
   /// In the background the microphone keeps working (foreground service); the camera pauses and comes back.
@@ -371,11 +380,11 @@ class _CallScreenState extends State<CallScreen> with WidgetsBindingObserver {
         body: SafeArea(
           child: switch (_phase) {
             _Phase.preparing || _Phase.connecting => _centered(
-                const CircularProgressIndicator(color: Colors.white, semanticsLabel: 'Connecting'),
+                CircularProgressIndicator(color: Colors.white, semanticsLabel: tr('Connecting')),
                 _phase == _Phase.preparing ? 'Preparing your call…' : 'Connecting…',
               ),
             _Phase.reconnecting => _centered(
-                const CircularProgressIndicator(color: ArjColors.gold300, semanticsLabel: 'Reconnecting'),
+                CircularProgressIndicator(color: ArjColors.gold300, semanticsLabel: tr('Reconnecting')),
                 _retryIn > 0 ? tr('Connection lost. Trying again in {0} s…', [_retryIn]) : 'Reconnecting… please keep the app open.',
                 actions: [
                   OutlinedButton(

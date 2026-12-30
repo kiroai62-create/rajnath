@@ -3,6 +3,7 @@
 namespace App\Domain\Payments;
 
 use App\Domain\Booking\Slots;
+use App\Domain\Ledger\InsufficientFunds;
 use App\Domain\Ledger\Ledger;
 use App\Domain\Legal\LegalDocuments;
 use App\Domain\Notify\Notifier;
@@ -17,6 +18,7 @@ use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -31,6 +33,10 @@ use Illuminate\Validation\ValidationException;
  * Captures are applied exactly once, whether they arrive via the browser callback, the webhook
  * or reconciliation polling (idempotency key = provider payment id). Amount mismatches are
  * never accepted.
+ *
+ * Wallet money used for an order is reserved when the order is created (customer_wallet → wallet_hold,
+ * ledger key wallet-hold:{ref}), so it cannot be spent twice while the card part is being paid. Payment
+ * takes it from the hold; cancelling or expiry gives it back (wallet-release:{ref}).
  */
 class Checkout
 {
@@ -39,7 +45,9 @@ class Checkout
     public function startServiceOrder(User $user, OfferingVariant $variant, bool $useWallet, string $idempotencyKey, array $extra = [], ?string $couponCode = null): array
     {
         $o = Offering::with(['translations', 'family'])->findOrFail($variant->offering_id);
-        if ($o->status !== 'active' || ! $variant->active || $variant->price_minor === null || $variant->price_minor <= 0) {
+        // Offering::public() also leaves out retired families (online puja and chadhava are requested, not bought).
+        if (! self::sellable($o, $variant)) {
+            self::discardDetails($extra);
             throw ValidationException::withMessages(['variant' => 'This option cannot be bought online yet.']);
         }
         if (Slots::bookable($variant) && ! isset($extra['booking_ref'])) {
@@ -59,7 +67,58 @@ class Checkout
         }
         $snapshot['payment_plan'] = app(PaymentPlan::class)->forOffering($o, $variant);
 
-        return $this->start($user, 'service', $amount, $snapshot, $useWallet, $idempotencyKey, $couponCode);
+        try {
+            $r = $this->start($user, 'service', $amount, $snapshot, $useWallet, $idempotencyKey, $couponCode);
+        } catch (\Throwable $e) {
+            self::discardDetails($extra);
+            throw $e;
+        }
+        if ((json_decode($r['order']->snapshot, true)['details'] ?? null) != ($extra['details'] ?? null)) {
+            self::discardDetails($extra);   // a repeated submit returned the earlier order, which keeps its own photos
+        }
+
+        return $r;
+    }
+
+    /** Whether this offering and option can be bought online now (public, active, priced). */
+    public static function sellable(Offering $o, OfferingVariant $variant): bool
+    {
+        return $variant->active && $variant->price_minor !== null && $variant->price_minor > 0
+            && Offering::public()->whereKey($o->id)->exists();
+    }
+
+    /** Deletes palm photos stored for an order that was not created (or a repeated submit). */
+    private static function discardDetails(array $extra): void
+    {
+        $palm = $extra['details']['palm'] ?? null;
+        if ($palm) {
+            rescue(fn () => Storage::disk(ServiceDetails::DISK)->delete(array_filter([$palm['left_photo'] ?? null, $palm['right_photo'] ?? null])), null, true);
+        }
+    }
+
+    /**
+     * Cheap checks before details (palm photos) are stored: the existing order of a repeated submit, or the
+     * "too many unpaid orders" refusal.
+     *
+     * @throws ValidationException
+     */
+    public function precheck(User $user, string $key): ?object
+    {
+        $existing = DB::table('orders')->where('idempotency_key', 'u'.$user->id.':'.$key)->first();
+        if ($existing) {
+            return $existing;
+        }
+        $this->assertFewUnpaid($user);
+
+        return null;
+    }
+
+    /** @throws ValidationException */
+    private function assertFewUnpaid(User $user): void
+    {
+        if (DB::table('orders')->where('user_id', $user->id)->where('status', 'pending_payment')->where('created_at', '>', now()->subHour())->count() >= 6) {
+            throw ValidationException::withMessages(['variant' => 'You have several unpaid orders. Please pay or cancel one of them first.']);
+        }
     }
 
     public function startProductOrder(User $user, array $snapshot, string $idempotencyKey, ?string $couponCode = null): array
@@ -100,14 +159,12 @@ class Checkout
 
     private function start(User $user, string $kind, int $amount, array $snapshot, bool $useWallet, string $key, ?string $couponCode = null): array
     {
-        if (DB::table('orders')->where('user_id', $user->id)->where('status', 'pending_payment')->where('created_at', '>', now()->subHour())->count() >= 6) {
-            throw ValidationException::withMessages(['variant' => 'You have several unpaid orders. Please pay or cancel one of them first.']);
-        }
         $key = 'u'.$user->id.':'.$key;
         $existing = DB::table('orders')->where('idempotency_key', $key)->first();
         if ($existing) {
             return $this->checkoutPayload($existing);
         }
+        $this->assertFewUnpaid($user);
 
         $couponCode = $kind === 'recharge' ? null : (Coupons::normalise($couponCode) ?: null);
         $order = DB::transaction(function () use ($user, $kind, $amount, $snapshot, $useWallet, $key, $couponCode) {
@@ -135,12 +192,16 @@ class Checkout
                 $discount = 0;
             }
             $walletApplied = 0;
+            $wallet = null;
             if ($useWallet && $kind === 'service') {
-                $this->ledger->wallet($user->id);
-                $walletApplied = min($amount, $this->ledger->walletBalance($user->id));
+                // Read the balance under the wallet's row lock, then reserve it in the same transaction.
+                $wallet = $this->ledger->wallet($user->id);
+                $balance = (int) DB::table('ledger_accounts')->where('id', $wallet->id)->lockForUpdate()->value('balance_minor');
+                $walletApplied = max(0, min($amount, $balance));
             }
+            $ref = (string) Str::ulid();
             $id = DB::table('orders')->insertGetId([
-                'ref' => (string) Str::ulid(), 'user_id' => $user->id, 'kind' => $kind, 'status' => 'pending_payment',
+                'ref' => $ref, 'user_id' => $user->id, 'kind' => $kind, 'status' => 'pending_payment',
                 'subtotal_minor' => $amount, 'list_minor' => $list, 'discount_minor' => $discount, 'coupon_id' => $coupon?->id,
                 'wallet_applied_minor' => $walletApplied, 'payable_minor' => $amount - $walletApplied,
                 'balance_due_minor' => $balanceDue, 'parent_order_id' => $snapshot['balance_of_id'] ?? null,
@@ -150,17 +211,29 @@ class Checkout
             if ($coupon) {
                 DB::table('coupon_redemptions')->insert(['coupon_id' => $coupon->id, 'order_id' => $id, 'user_id' => $user->id, 'discount_minor' => (int) ($snapshot['coupon']['discount_minor'] ?? $discount), 'created_at' => now()]);
             }
+            if ($walletApplied > 0) {
+                $this->ledger->post('wallet_hold', 'wallet-hold:'.$ref, [[$wallet, 'debit', $walletApplied], [$this->ledger->hold($user->id), 'credit', $walletApplied]],
+                    'Reserved for order '.$ref, 'order', $id);
+            }
+            $order = DB::table('orders')->find($id);
+            if ((int) $order->payable_minor === 0) {
+                // Fully paid from the wallet: paid in the same transaction that reserved the money.
+                $this->markPaid($order, null);
+            }
 
-            return DB::table('orders')->find($id);
+            return $order;
         });
 
         if ((int) $order->payable_minor === 0) {
-            // Fully paid from wallet: consume immediately.
-            $this->markPaid($order, null);
-
             return ['order' => DB::table('orders')->find($order->id), 'razorpay' => null];
         }
-        $this->ensureGatewayOrder($order, throw: true);
+        try {
+            $this->ensureGatewayOrder($order, throw: true);
+        } catch (\RuntimeException $e) {
+            // The order exists but cannot be paid now: cancel it so its slot, stock, coupon and wallet hold are released.
+            $this->cancel($order, 'gateway');
+            throw $e;
+        }
         $this->audit->record('order.created', null, ['order' => $order->ref, 'kind' => $kind, 'amount' => $amount], $user);
 
         return $this->checkoutPayload($order);
@@ -175,13 +248,26 @@ class Checkout
     public function startBalance(User $user, object $parent, bool $useWallet = false): array
     {
         abort_unless((int) $parent->user_id === (int) $user->id, 404);
-        $due = PaymentPlan::balanceDue($parent);
-        if ($due <= 0) {
-            throw ValidationException::withMessages(['order' => 'Nothing is due on this order.']);
-        }
-        if ($pending = PaymentPlan::pendingBalanceOrder($parent)) {
-            return $this->checkoutPayload($pending);
-        }
+
+        // The parent order is locked so two clicks cannot both open (or pay from the wallet) a balance order;
+        // the second waits and then finds the first one.
+        return DB::transaction(function () use ($user, $parent, $useWallet) {
+            $parent = DB::table('orders')->where('id', $parent->id)->lockForUpdate()->first();
+            $due = PaymentPlan::balanceDue($parent);
+            if ($due <= 0) {
+                throw ValidationException::withMessages(['order' => 'Nothing is due on this order.']);
+            }
+            if ($pending = PaymentPlan::pendingBalanceOrder($parent)) {
+                return $this->checkoutPayload($pending);
+            }
+            $attempt = DB::table('orders')->where('parent_order_id', $parent->id)->count();
+
+            return $this->startBalanceOrder($user, $parent, $due, $useWallet, 'balance:'.$parent->ref.':'.$due.':'.$attempt);
+        });
+    }
+
+    private function startBalanceOrder(User $user, object $parent, int $due, bool $useWallet, string $key): array
+    {
         $snap = json_decode($parent->snapshot, true);
         $balanceSnap = array_intersect_key($snap, array_flip(['offering', 'variant', 'currency', 'terms_version', 'booking_ref']));
         $balanceSnap['payment_plan'] = ['type' => 'balance', 'full_minor' => $snap['payment_plan']['full_minor'] ?? null, 'balance_minor' => $due];
@@ -191,7 +277,7 @@ class Checkout
         unset($balanceSnap['booking_ref']);   // the balance never re-books a slot
         $balanceSnap['balance_booking_ref'] = $snap['booking_ref'] ?? null;
 
-        return $this->start($user, 'service', $due, $balanceSnap, $useWallet, 'balance:'.$parent->ref.':'.Str::random(10));
+        return $this->start($user, 'service', $due, $balanceSnap, $useWallet, $key);
     }
 
     /**
@@ -255,7 +341,7 @@ class Checkout
         if ($p) {
             return $p;
         }
-        if (DB::table('payments')->where('order_id', $order->id)->whereIn('status', ['authorized', 'ambiguous', 'captured'])->exists()) {
+        if (DB::table('payments')->where('order_id', $order->id)->whereIn('status', ['authorized', 'ambiguous', 'mismatch', 'captured'])->exists()) {
             return null;   // a payment is already being confirmed: never open a second one (no double charge)
         }
         try {
@@ -294,11 +380,21 @@ class Checkout
             }
             $order = DB::table('orders')->where('id', $p->order_id)->lockForUpdate()->first();
             if ($p->status === 'captured') {
-                return $p->provider_payment_id === $providerPaymentId ? 'duplicate' : 'second_payment';
+                if ($p->provider_payment_id === $providerPaymentId) {
+                    return 'duplicate';
+                }
+                // A second payment was captured on the same Razorpay order (for example a late UPI approval): the
+                // customer paid twice. Recorded once for finance to refund.
+                $this->ledger->post('payment_capture_orphan', 'cap:'.$providerPaymentId, [[$this->ledger->account('gateway_clearing', 'asset'), 'debit', $amountMinor],
+                    [$this->ledger->account('refunds_payable', 'liability'), 'credit', $amountMinor]], 'Second capture', 'order', $order->id);
+                Reconciler::finding('second_capture', 'critical', 'order:'.$order->ref, "Payment $providerPaymentId (₹".number_format($amountMinor / 100, 2).') was captured after the order was already paid. Refund required.');
+
+                return 'second_payment';
             }
             if ($amountMinor !== (int) $p->amount_minor) {
-                DB::table('payments')->where('id', $p->id)->update(['status' => 'ambiguous', 'error' => "Amount mismatch: got $amountMinor", 'updated_at' => now()]);
-                DB::table('reconciliation_findings')->insert(['check' => 'amount_mismatch', 'severity' => 'critical', 'subject' => 'order:'.$order->ref, 'detail' => "Expected {$p->amount_minor}, provider reported $amountMinor for $providerPaymentId.", 'created_at' => now(), 'updated_at' => now()]);
+                // "mismatch" is not polled again by the Reconciler, so the finding is raised once; finance resolves it.
+                DB::table('payments')->where('id', $p->id)->update(['status' => 'mismatch', 'error' => "Amount mismatch: got $amountMinor", 'updated_at' => now()]);
+                Reconciler::finding('amount_mismatch', 'critical', 'order:'.$order->ref, "Expected {$p->amount_minor}, provider reported $amountMinor for $providerPaymentId.");
 
                 return 'amount_mismatch';
             }
@@ -311,7 +407,18 @@ class Checkout
 
                 return 'captured_after_cancel';
             }
-            $this->markPaid($order, $providerPaymentId);
+            try {
+                DB::transaction(fn () => $this->markPaid($order, $providerPaymentId));
+            } catch (InsufficientFunds) {
+                // Only for orders made before wallet holds existed: the wallet part was spent meanwhile. The capture is
+                // kept (payment captured, money owed back) and the order is cancelled for a refund; never thrown.
+                $this->cancel($order, 'wallet_short');
+                $this->ledger->post('payment_capture_orphan', 'cap:'.$providerPaymentId, [[$this->ledger->account('gateway_clearing', 'asset'), 'debit', $amountMinor],
+                    [$this->ledger->account('refunds_payable', 'liability'), 'credit', $amountMinor]], 'Capture with wallet shortfall', 'order', $order->id);
+                Reconciler::finding('wallet_shortfall', 'critical', 'order:'.$order->ref, "Payment $providerPaymentId captured, but the wallet part (₹".number_format($order->wallet_applied_minor / 100, 2).') was no longer available. Order cancelled: refund the payment or collect the shortfall.');
+
+                return 'wallet_shortfall';
+            }
 
             return 'applied';
         });
@@ -335,7 +442,8 @@ class Checkout
                 $lines[] = [$clearing, 'debit', (int) $order->payable_minor];
             }
             if ($order->wallet_applied_minor > 0) {
-                $lines[] = [$wallet, 'debit', (int) $order->wallet_applied_minor];
+                // Reserved at order creation (older orders without a hold are taken from the wallet itself).
+                $lines[] = [$this->ledger->hasTransaction('wallet-hold:'.$order->ref) ? $this->ledger->hold($order->user_id) : $wallet, 'debit', (int) $order->wallet_applied_minor];
             }
             // GST included in the price is a liability, not revenue (only when the owner has turned GST on).
             $tax = $this->invoices->enabled() ? Invoices::taxIncluded((int) $order->subtotal_minor, $this->invoices->rateFor($order->kind)) : 0;
@@ -402,7 +510,11 @@ class Checkout
         if (! $parent) {
             return;
         }
-        DB::table('orders')->where('id', $parent->id)->update(['balance_due_minor' => 0, 'balance_paid_at' => now(), 'updated_at' => now()]);
+        if (! DB::table('orders')->where('id', $parent->id)->where('balance_due_minor', '>', 0)->update(['balance_due_minor' => 0, 'balance_paid_at' => now(), 'updated_at' => now()])) {
+            Reconciler::finding('balance_paid_twice', 'critical', 'order:'.$parent->ref, 'Balance order '.$order->ref.' was paid after the balance was already settled. Refund ₹'.number_format($order->subtotal_minor / 100, 2).'.');
+
+            return;
+        }
         $this->audit->record('order.balance_paid', null, ['order' => $parent->ref, 'balance_order' => $order->ref], null, 'system');
         $ready = DB::table('report_jobs')->where('order_id', $parent->id)->where('status', 'completed')->exists()
             || DB::table('palm_readings')->where('order_id', $parent->id)->where('status', 'completed')->exists();
@@ -444,16 +556,20 @@ class Checkout
      * Where the work of a service order stands, for the customer's order list, the receipt, the app and the admin:
      * state (waiting|working|review|ready|scheduled|done), a short label, the customer page and the admin page.
      *
+     * $preloaded: rows from preloadWork() for a list of orders (no queries per order).
+     *
+     * @param  array<string, array<int, object>>|null  $preloaded
      * @return array{state: string, label: string, link: ?string, admin_link: ?string}|null
      */
-    public static function workStatus(object $order): ?array
+    public static function workStatus(object $order, ?array $preloaded = null): ?array
     {
         if ($order->kind !== 'service' || ! in_array($order->status, ['paid', 'partially_refunded'], true) || ! empty($order->parent_order_id)) {
             return null;
         }
+        $find = self::finder($order, $preloaded);
         $due = PaymentPlan::balanceDue($order);
         $balance = $due > 0 ? ' · balance ₹'.number_format($due / 100, 2).' to download' : '';
-        if ($j = DB::table('report_jobs')->where('order_id', $order->id)->first()) {
+        if ($j = $find('report_jobs')) {
             [$state, $label] = match ($j->status) {
                 'cancelled' => ['done', 'Cancelled'],
                 'awaiting_details' => ['waiting', 'Waiting for your birth details'],
@@ -463,7 +579,7 @@ class Checkout
 
             return ['state' => $state, 'label' => $label, 'link' => route('account.reports.show', $j->ref), 'admin_link' => route('admin.ops.report', $j->ref)];
         }
-        if ($p = DB::table('palm_readings')->where('order_id', $order->id)->first()) {
+        if ($p = $find('palm_readings')) {
             [$state, $label] = match ($p->status) {
                 'cancelled' => ['done', 'Cancelled'],
                 'awaiting_photos', 'needs_new_photos' => ['waiting', 'Waiting for your palm photos'],
@@ -473,7 +589,7 @@ class Checkout
 
             return ['state' => $state, 'label' => $label, 'link' => route('account.palm.show', $p->ref), 'admin_link' => route('admin.palm.show', $p->ref)];
         }
-        if ($b = DB::table('bookings')->where('order_id', $order->id)->first()) {
+        if ($b = $find('bookings')) {
             [$state, $label] = match ($b->status) {
                 'confirmed' => ['scheduled', 'Consultation on '.Slots::when($b)],
                 'completed' => ['done', 'Consultation completed'],
@@ -483,7 +599,7 @@ class Checkout
 
             return ['state' => $state, 'label' => $label, 'link' => route('account.bookings'), 'admin_link' => route('admin.ops.bookings')];
         }
-        if ($pb = DB::table('puja_bookings')->where('order_id', $order->id)->first()) {
+        if ($pb = $find('puja_bookings')) {
             [$state, $label] = match ($pb->status) {
                 'awaiting_details' => ['waiting', 'Waiting for the sankalp details'],
                 'scheduled' => ['scheduled', 'Puja fixed for '.Carbon::parse($pb->scheduled_at, 'UTC')->tz('Asia/Kolkata')->format('D, d M Y, g:i A').' IST'],
@@ -502,10 +618,14 @@ class Checkout
         return ['state' => 'working', 'label' => 'Our team will call you to fix the date and time', 'link' => route('account.receipt', $order->ref), 'admin_link' => route('admin.finance.order', $order->ref)];
     }
 
-    /** The customer's next step for a paid order, used by the web receipt, the app and notices. */
-    public static function next(object $order): ?array
+    /**
+     * The customer's next step for a paid order, used by the web receipt, the app and notices.
+     *
+     * @param  array<string, array<int, object>>|null  $preloaded  rows from preloadWork()
+     */
+    public static function next(object $order, ?array $preloaded = null): ?array
     {
-        $find = fn (string $table) => DB::table($table)->where('order_id', $order->id)->first();
+        $find = self::finder($order, $preloaded);
         if ($order->kind === 'product') {
             return ['type' => 'shipment', 'ref' => $order->ref];
         }
@@ -525,16 +645,56 @@ class Checkout
         return null;
     }
 
+    /** Tables holding the work of an order (one row per order). */
+    private const WORK_TABLES = ['report_jobs', 'palm_readings', 'bookings', 'puja_bookings'];
+
+    /**
+     * The work rows (report, palm reading, booking, puja) of many orders in one query per table, keyed by order id,
+     * for workStatus() and next() on order lists.
+     *
+     * @param  iterable<object>  $orders
+     * @return array<string, array<int, object>>
+     */
+    public static function preloadWork(iterable $orders): array
+    {
+        $ids = collect($orders)->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $out = [];
+        foreach (self::WORK_TABLES as $table) {
+            $out[$table] = $ids ? DB::table($table)->whereIn('order_id', $ids)->orderBy('id')->get()->groupBy('order_id')->map(fn ($rows) => $rows->first())->all() : [];
+        }
+
+        return $out;
+    }
+
+    /** @return \Closure(string): ?object */
+    private static function finder(object $order, ?array $preloaded): \Closure
+    {
+        return $preloaded !== null
+            ? fn (string $table) => $preloaded[$table][$order->id] ?? null
+            : fn (string $table) => DB::table($table)->where('order_id', $order->id)->orderBy('id')->first();
+    }
+
     public function markFailed(string $providerOrderId, ?string $paymentId, string $error): void
     {
         DB::table('payments')->where('provider_order_id', $providerOrderId)->where('status', '!=', 'captured')
             ->update(['status' => 'failed', 'provider_payment_id' => DB::raw('COALESCE(provider_payment_id, '.DB::getPdo()->quote((string) $paymentId).')'), 'error' => mb_substr($error, 0, 300), 'updated_at' => now()]);
     }
 
-    /** @param string $reason customer | expired (time slot released automatically) | staff */
+    /** Whether a payment for this order is being confirmed (authorised, or the result is not known yet). */
+    public static function paymentInProgress(object $order): bool
+    {
+        return DB::table('payments')->where('order_id', $order->id)->whereIn('status', ['authorized', 'ambiguous'])->exists();
+    }
+
+    /** @param string $reason customer | expired (time slot released automatically) | staff | gateway | wallet_short */
     public function cancel(object $order, string $reason = 'customer'): void
     {
         $n = DB::table('orders')->where('id', $order->id)->where('status', 'pending_payment')->update(['status' => 'cancelled', 'cancel_reason' => mb_substr($reason, 0, 12), 'updated_at' => now()]);
+        if ($n && (int) $order->wallet_applied_minor > 0 && $this->ledger->hasTransaction('wallet-hold:'.$order->ref)) {
+            // The reserved wallet money goes back to the customer.
+            $this->ledger->post('wallet_release', 'wallet-release:'.$order->ref, [[$this->ledger->hold($order->user_id), 'debit', (int) $order->wallet_applied_minor],
+                [$this->ledger->wallet($order->user_id), 'credit', (int) $order->wallet_applied_minor]], 'Released from order '.$order->ref, 'order', $order->id);
+        }
         if ($n && $order->kind === 'product') {
             app(Store::class)->release($order->id);
         }

@@ -179,7 +179,7 @@ class StaffAuthController extends Controller
         $typed = (array) $request->session()->pull('step_up_input', []);
 
         return redirect()->intended(route('admin.dashboard'))->withInput($typed)
-            ->with('status', $typed ? 'Identity confirmed. Your changes are filled in again: press Save once more.' : 'Identity confirmed.');
+            ->with('status', $typed ? 'Identity confirmed. Your changes are filled in again (attach any file again): press Save once more.' : 'Identity confirmed.');
     }
 
     /** Where sensitive changes send people who have not turned on two-factor sign-in yet. */

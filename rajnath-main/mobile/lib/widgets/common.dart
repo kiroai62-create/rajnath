@@ -27,8 +27,13 @@ class _AsyncViewState<T> extends State<AsyncView<T>> {
 
   Future<void> _reload() async {
     final f = widget.load();
-    setState(() => _f = f);
-    await f.catchError((_) => null as T);
+    if (!mounted) return;
+    setState(() {
+      _f = f; // a block, not `=> _f = f`: setState must not be given a callback that returns a Future
+    });
+    try {
+      await f;
+    } catch (_) {/* the FutureBuilder shows the error with a retry button */}
   }
 
   @override
@@ -37,7 +42,7 @@ class _AsyncViewState<T> extends State<AsyncView<T>> {
       future: _f,
       builder: (context, s) {
         if (s.connectionState != ConnectionState.done) {
-          return const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator(semanticsLabel: 'Loading')));
+          return Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator(semanticsLabel: tr('Loading'))));
         }
         if (s.hasError) {
           final e = s.error;
@@ -304,5 +309,5 @@ class FormError extends StatelessWidget {
   @override
   Widget build(BuildContext context) => text == null
       ? const SizedBox.shrink()
-      : Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr(text!), style: TextStyle(color: Theme.of(context).colorScheme.error), semanticsLabel: 'Error: $text'));
+      : Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr(text!), style: TextStyle(color: Theme.of(context).colorScheme.error), semanticsLabel: tr('Error: {0}', [tr(text!)])));
 }

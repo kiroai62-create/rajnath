@@ -8,10 +8,12 @@ use App\Http\Controllers\Controller;
 use App\Jobs\SendWhatsAppFollowUp;
 use App\Models\Enquiry;
 use App\Models\Offering;
+use App\Models\OfferingVariant;
 use App\Support\Audit\AuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class EnquiryApiController extends Controller
 {
@@ -22,7 +24,7 @@ class EnquiryApiController extends Controller
             'name' => ['required', 'string', 'max:120'],
             'phone' => ['required', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:190'],
-            'mode' => ['nullable', Rule::in(array_keys(\App\Models\OfferingVariant::MODES))],
+            'mode' => ['nullable', Rule::in(array_keys(OfferingVariant::MODES))],
             'language' => ['nullable', Rule::in(['Hindi', 'Maithili', 'Sanskrit', 'English'])],
             'preferred_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:today'],
             'message' => ['nullable', 'string', 'max:2000'],
@@ -31,7 +33,7 @@ class EnquiryApiController extends Controller
         $digits = preg_replace('/[\s\-()]/', '', $d['phone']);
         $phone = preg_match('/^(?:\+?91|0)?([6-9]\d{9})$/', $digits, $m) ? '+91'.$m[1] : (preg_match('/^\+[1-9]\d{7,14}$/', $digits) ? $digits : null);
         if (! $phone) {
-            return response()->json(['message' => 'Invalid phone', 'errors' => ['phone' => ['Enter a 10-digit mobile number, or include the country code.']]], 422);
+            throw ValidationException::withMessages(['phone' => 'Enter a 10-digit mobile number, or include the country code.']);
         }
         $user = auth('sanctum')->user();
         $e = Enquiry::create([

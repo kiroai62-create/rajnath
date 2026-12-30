@@ -128,9 +128,10 @@ class WhatsAppWebhookController extends Controller
         if (! $contact) {
             return null;
         }
-        if ($e164 && ! $contact->phone_verified && $contact->phone_e164 === $e164) {
-            // The number came from WhatsApp itself: the customer really writes from it.
-            DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['phone_verified' => true]);
+        if ($e164) {
+            // The number came from WhatsApp itself: the customer really writes from it. A different hidden chat that
+            // was tied to this number without proof is detached (see WhatsAppInbox::confirmFromChat).
+            $contact = $this->inbox->confirmFromChat($contact, $e164, $jid);
         }
         $recent = DB::table('whatsapp_messages')->where('contact_id', $contact->id)->where('direction', 'in')->where('created_at', '>=', now()->subMinutes(10))->count();
         $msgId = $this->inbox->recordInbound($provider, $contact, $id, $text);

@@ -6,8 +6,9 @@ import '../theme/app_theme.dart';
 import '../util/i18n.dart';
 import '../widgets/common.dart';
 
-/// The permissions the app uses, why, and their state. Asked once after install ([AppPermissions.askOnce]);
-/// anything refused can be allowed later from More › Permissions (or the phone's settings).
+/// The permissions the app uses, why, and their state. Only notifications are asked after install
+/// ([AppPermissions.askOnce]); camera, microphone and Bluetooth are asked by the system when a call or a palm
+/// photo first needs them. Anything refused can be allowed later from More › Permissions (or the phone's settings).
 class AppPermissions {
   static const _asked = 'arj_permissions_asked';
 
@@ -19,7 +20,10 @@ class AppPermissions {
     (Permission.bluetoothConnect, 'Nearby devices (Bluetooth)', 'Call sound in Bluetooth earphones.'),
   ];
 
-  /// First start after install: explain, then show the system prompts one after another. Never again after that.
+  /// Asked at first start: only what is needed before any feature is used (the incoming-call ring and reminders).
+  static final firstStart = <(Permission, String, String)>[list.first];
+
+  /// First start after install: explain, then show the notification prompt. Never again after that.
   static Future<void> askOnce(BuildContext context) async {
     const storage = FlutterSecureStorage();
     try {
@@ -33,10 +37,10 @@ class AppPermissions {
       context: context,
       barrierDismissible: false,
       builder: (c) => AlertDialog(
-        title: Text(tr('Allow the app to work fully')),
+        title: Text(tr('Allow notifications')),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (final (_, title, why) in list)
+            for (final (_, title, why) in firstStart)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text.rich(TextSpan(children: [TextSpan(text: '${tr(title)}: ', style: const TextStyle(fontWeight: FontWeight.w700)), TextSpan(text: tr(why))])),
@@ -50,12 +54,12 @@ class AppPermissions {
         ],
       ),
     );
-    if (go == true) await requestAll();
+    if (go == true) await requestFirstStart();
   }
 
-  static Future<void> requestAll() async {
+  static Future<void> requestFirstStart() async {
     try {
-      await list.map((p) => p.$1).toList().request();
+      await firstStart.map((p) => p.$1).toList().request();
     } catch (_) {/* not available on this phone */}
   }
 }

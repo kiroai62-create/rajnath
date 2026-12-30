@@ -5,7 +5,6 @@ namespace Tests\Feature\Phase13;
 use App\Domain\Astro\Engine;
 use App\Domain\Payments\Checkout;
 use App\Domain\Payments\ServiceDetails;
-use App\Domain\Puja\PujaBookings;
 use App\Models\BirthProfile;
 use App\Models\Offering;
 use App\Models\User;
@@ -58,22 +57,15 @@ class DetailsBeforePaymentTest extends TestCase
         $this->assertSame('applied', app(Checkout::class)->applyCapture($p->provider_order_id, 'pay_'.$o->id, (int) $p->amount_minor, 'upi'));
     }
 
-    public function test_puja_sankalp_is_taken_before_payment(): void
+    public function test_retired_puja_is_not_sold_by_web_checkout(): void
     {
+        // Online puja and chadhava are requested on the /puja form, not bought (Offering::public()).
         $u = $this->customer();
         $v = Offering::where('slug', 'griha-pravesh-puja')->first()->variants()->where('name', 'At your home — Patna')->first();
-        $this->actingAs($u)->get(route('checkout.details', $v->ref))->assertOk()->assertSee('Names for the sankalp');
-        $this->post(route('checkout.details.submit', $v->ref), ['key' => 'p1', 'devotees' => [['name' => ''], ['name' => '']], 'location' => 'home', 'phone' => '9123456789'])
-            ->assertSessionHasErrors('devotees');
-        $this->post(route('checkout.details.submit', $v->ref), ['key' => 'p1', 'devotees' => [['name' => 'Ravi Kumar', 'relation' => 'Self'], ['name' => '']], 'gotra' => 'Kashyap',
-            'location' => 'home', 'address' => 'Kankarbagh, Patna', 'phone' => '9123456789', 'preferred_date' => now()->addDays(10)->toDateString()])->assertRedirect();
-        $o = DB::table('orders')->latest('id')->first();
-        $this->assertStringNotContainsString('Kashyap', $o->snapshot, 'sankalp is encrypted in the order');
-        $this->capture($o);
-        $b = DB::table('puja_bookings')->where('order_id', $o->id)->first();
-        $this->assertSame('requested', $b->status);
-        $this->assertSame('Kashyap', PujaBookings::sankalp($b)['gotra']);
-        $this->assertSame('home', $b->location);
+        $this->actingAs($u)->get(route('checkout.details', $v->ref))->assertNotFound();
+        $this->post(route('checkout.details.submit', $v->ref), ['key' => 'p1', 'devotees' => [['name' => 'Ravi Kumar']], 'location' => 'home', 'phone' => '9123456789'])->assertNotFound();
+        $this->post(route('checkout.buy'), ['variant' => $v->ref, 'key' => 'p2'])->assertSessionHasErrors('variant');
+        $this->assertSame(0, DB::table('orders')->count());
     }
 
     public function test_report_birth_details_are_taken_before_payment(): void

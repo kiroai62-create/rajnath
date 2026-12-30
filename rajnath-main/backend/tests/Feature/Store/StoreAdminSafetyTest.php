@@ -126,6 +126,19 @@ class StoreAdminSafetyTest extends TestCase
         $this->asStaff($staff)->put(route('admin.store.shipment', $o->ref), ['status' => 'cancelled'])->assertSessionHasNoErrors();
     }
 
+    public function test_a_refunded_parcel_already_on_its_way_can_still_get_its_tracking_corrected(): void
+    {
+        $o = $this->paidOrder($this->product());
+        $r = app(Refunds::class)->request($o, (int) $o->subtotal_minor, 'wallet', 'Customer cancelled', $this->makeStaff(['finance']));
+        app(Refunds::class)->decide($r->ref, true, $this->makeStaff(['finance']));
+        DB::table('shipments')->where('order_id', $o->id)->update(['status' => 'dispatched', 'courier' => 'India Post', 'awb' => 'WRONG1']);
+        $staff = $this->makeStaff(['fulfilment']);
+        $this->asStaff($staff)->put(route('admin.store.shipment', $o->ref), ['status' => 'dispatched', 'courier' => 'India Post', 'awb' => 'EE123IN'])->assertSessionHasNoErrors();
+        $this->assertSame('EE123IN', DB::table('shipments')->where('order_id', $o->id)->value('awb'));
+        $this->asStaff($staff)->put(route('admin.store.shipment', $o->ref), ['status' => 'delivered'])->assertSessionHasErrors('status');
+        $this->assertSame('dispatched', DB::table('shipments')->where('order_id', $o->id)->value('status'));
+    }
+
     public function test_order_page_opens_after_the_customer_had_their_data_deleted(): void
     {
         $o = $this->paidOrder($this->product());

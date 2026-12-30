@@ -170,7 +170,10 @@ class StoreAdminController extends Controller
         abort_unless($o && in_array($o->status, ['paid', 'partially_refunded', 'refunded'], true), 404);
         $d = $request->validate(['status' => ['required', Rule::in(['awaiting_dispatch', 'dispatched', 'delivered', 'returned', 'cancelled'])], 'courier' => ['nullable', 'string', 'max:80'],
             'awb' => ['nullable', 'string', 'max:80', 'regex:/^[A-Za-z0-9\-]+$/'], 'tracking_url' => ['nullable', 'url:https', 'max:255']]);
-        if ($o->status === 'refunded' && in_array($d['status'], ['dispatched', 'delivered'], true)) {
+        // A refunded parcel already on its way keeps its status while staff correct the courier or AWB (they are
+        // recalling it); only moving it to dispatched or delivered is refused.
+        $current = DB::table('shipments')->where('order_id', $o->id)->value('status');
+        if ($o->status === 'refunded' && $d['status'] !== $current && in_array($d['status'], ['dispatched', 'delivered'], true)) {
             throw ValidationException::withMessages(['status' => 'This order was fully refunded, so it cannot be dispatched or delivered. Mark it cancelled or returned.']);
         }
         $store->updateShipment($o->id, $d, $request->user());

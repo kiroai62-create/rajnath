@@ -224,11 +224,17 @@ class Slots
         $step = $this->step($resource, $start);
         try {
             DB::transaction(function () use ($b, $start, $v, $step, $resource) {
+                // Re-checked under the row lock: a parallel reschedule or a cancel may have changed the booking.
+                $locked = DB::table('bookings')->where('id', $b->id)->lockForUpdate()->first();
+                if (! $locked || ! $this->changeable($locked) || $locked->reschedules >= config('booking.max_reschedules') || (int) $locked->reschedules !== (int) $b->reschedules) {
+                    throw ValidationException::withMessages(['start' => 'This booking was just changed. Please reload the page.']);
+                }
                 DB::table('booking_units')->where('booking_id', $b->id)->delete();
                 for ($u = 0; $u < (int) ceil($v->duration_min / $step); $u++) {
                     DB::table('booking_units')->insert(['booking_id' => $b->id, 'resource_key' => $resource, 'unit_start' => $start->addMinutes($u * $step)]);
                 }
-                DB::table('bookings')->where('id', $b->id)->update(['start_utc' => $start, 'end_utc' => $start->addMinutes($v->duration_min), 'reschedules' => $b->reschedules + 1, 'updated_at' => now()]);
+                DB::table('bookings')->where('id', $b->id)->where('reschedules', $b->reschedules)
+                    ->update(['start_utc' => $start, 'end_utc' => $start->addMinutes($v->duration_min), 'reschedules' => $b->reschedules + 1, 'updated_at' => now()]);
             });
         } catch (QueryException $e) {
             throw ValidationException::withMessages(['start' => 'Someone just booked this time. Please choose another slot.']);

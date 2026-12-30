@@ -89,7 +89,15 @@ class PaymentPlan
     /** Whether the complete deliverable of this order may be downloaded (nothing left to pay). */
     public static function unlocked(?object $order): bool
     {
-        return $order === null || self::balanceDue($order) === 0;
+        if ($order === null) {
+            return true;
+        }
+        // A refunded or cancelled order unlocks nothing (balanceDue() is 0 for those, which is only for display).
+        if (in_array($order->status ?? '', ['refunded', 'cancelled', 'failed', 'pending_payment'], true)) {
+            return false;
+        }
+
+        return self::balanceDue($order) === 0;
     }
 
     /** Whether the deliverable row (report_jobs / palm_readings) of an order may be fully shown and downloaded. */

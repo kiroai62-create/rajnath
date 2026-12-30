@@ -18,11 +18,27 @@ import 'review_screens.dart';
 import 'app_control.dart';
 import 'routing.dart';
 
+/// Link schemes the app opens outside itself. Links come from server data (Admin-entered live links, banners,
+/// notification links), so anything else (intent:, file:, sms:, custom app schemes, plain http) is refused.
+const externalSchemes = {'https', 'tel', 'mailto', 'whatsapp'};
+
+/// [url] parsed, when it may be opened with [openExternal]; otherwise null.
+Uri? allowedExternalUri(String? url) {
+  final u = url == null ? null : Uri.tryParse(url.trim());
+  if (u == null || !externalSchemes.contains(u.scheme.toLowerCase())) return null;
+  if (u.scheme.toLowerCase() == 'https' && u.host.isEmpty) return null;
+  return u;
+}
+
 Future<void> openExternal(BuildContext context, String? url) async {
-  final u = url == null ? null : Uri.tryParse(url);
-  if (u == null || !await launchUrl(u, mode: LaunchMode.externalApplication)) {
-    if (context.mounted) showSnack(context, 'Could not open the link.');
+  final u = allowedExternalUri(url);
+  var opened = false;
+  if (u != null) {
+    try {
+      opened = await launchUrl(u, mode: LaunchMode.externalApplication);
+    } catch (_) {/* no app for this link */}
   }
+  if (!opened && context.mounted) showSnack(context, 'Could not open the link.');
 }
 
 String _date(Object? iso) => formatWhen(iso, pattern: 'd MMM yyyy');
@@ -548,7 +564,7 @@ class _ReportDetailsFormState extends State<ReportDetailsForm> {
       showSnack(context, 'Thank you. We have started preparing your report.');
       widget.onDone();
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -585,7 +601,7 @@ class _ReportDetailsFormState extends State<ReportDetailsForm> {
             TextButton.icon(
               onPressed: () async {
                 final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => AddBirthProfileScreen(state: widget.state)));
-                if (saved == true) setState(() => _v++);
+                if (saved == true && mounted) setState(() => _v++);
               },
               icon: const Icon(Icons.add),
               label: Text(tr('Add a birth profile')),
@@ -802,7 +818,7 @@ class _SankalpFormState extends State<SankalpForm> {
       showSnack(context, 'Thank you. Our team will confirm the date and time.');
       widget.onDone();
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -860,7 +876,7 @@ class _SankalpFormState extends State<SankalpForm> {
           onTap: () async {
             final now = DateTime.now();
             final d = await showDatePicker(context: context, firstDate: now, lastDate: now.add(const Duration(days: 365)), initialDate: _date ?? now.add(const Duration(days: 3)));
-            if (d != null) setState(() => _date = d);
+            if (d != null && mounted) setState(() => _date = d);
           },
         ),
         TextField(controller: _phone, keyboardType: TextInputType.phone, decoration: InputDecoration(labelText: tr('Mobile number'), errorText: trn(_errors['phone']))),

@@ -76,7 +76,16 @@ class GuardTraffic
 
         $ua = trim((string) $request->userAgent());
         if (preg_match(self::GOOD, $ua)) {
-            return $this->verifiedCrawler($ua, $ip) ? $next($request) : $this->refuse(403, $ip, 5);
+            if (! $this->verifiedCrawler($ua, $ip)) {
+                return $this->refuse(403, $ip, 5);
+            }
+            // Crawlers get a higher limit, but a limit: most "good bot" names are not verified and anyone can send them.
+            if (RateLimiter::tooManyAttempts('guard:bot:'.$ip, 600)) {
+                return $this->refuse(429, $ip, 1);
+            }
+            RateLimiter::hit('guard:bot:'.$ip, 60);
+
+            return $next($request);
         }
         // The app is "Dart/…"; everything else must look like a real browser.
         $app = str_starts_with($ua, 'Dart/') && $request->is('api/*');

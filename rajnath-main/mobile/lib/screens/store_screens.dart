@@ -365,7 +365,7 @@ class _ProductBuyScreenState extends State<ProductBuyScreen> {
       if (!isPendingPayment(order)) _attempt.reset();
       if (isPaidLike(order)) await afterPurchase(context, widget.state, order!, replace: true);
     } on ApiException catch (e) {
-      setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

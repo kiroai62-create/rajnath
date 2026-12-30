@@ -282,17 +282,22 @@ void main() {
     expect(tester.getTopLeft(find.text('Choghadiya')).dy, greaterThan(tester.getTopLeft(find.text('Timings')).dy));
   });
 
-  testWidgets('Panchang without choghadiya or hora hides those sections', (tester) async {
+  testWidgets('Panchang on a polar day (no choghadiya, hora or timings) hides those sections', (tester) async {
+    // PanchangService sends `'intervals' => []` on polar days, which PHP encodes as an empty JSON list.
     final api = _api({
       'GET /panchang': (_) => {
             'data': {
               'vara': 'Tuesday', 'place': {'utc_offset': '+05:30'}, 'sunrise': null, 'sunset': null, 'moonrise': null, 'moonset': null,
-              'angas': {'tithi': [], 'nakshatra': [], 'yoga': [], 'karana': []}, 'intervals': {},
+              'polar': true, 'polar_note': 'The Sun does not rise or set here on this date.',
+              'angas': {'tithi': [], 'nakshatra': [], 'yoga': [], 'karana': []}, 'intervals': [], 'choghadiya': [], 'hora': [],
             },
           },
     }, []);
     await _open(tester, PanchangScreen(state: AppState(api)));
+    expect(tester.takeException(), isNull);
     expect(find.text('Tuesday'), findsOneWidget);
+    expect(find.text('The Sun does not rise or set here on this date.'), findsOneWidget);
+    expect(find.text('Timings'), findsNothing);
     expect(find.text('Choghadiya'), findsNothing);
     expect(find.text('Hora'), findsNothing);
   });

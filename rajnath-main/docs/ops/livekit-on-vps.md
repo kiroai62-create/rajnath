@@ -36,6 +36,8 @@ The configuration is in the repository: `deploy/livekit.yaml`, the `livekit` ser
 ## Call reliability (Nov 2026)
 - `deploy/livekit.yaml` listens on all addresses (`0.0.0.0`). Caddy reaches it through the Docker host gateway, which
   `127.0.0.1` refused. Port **7880 must stay closed** in the AWS security group / ufw; open only 7881/TCP and 7882/UDP.
+  `deploy.sh` stops if ufw allows 7880. Optional: `LIVEKIT_BIND=172.17.0.1` (the `docker0` address from
+  `ip -4 addr show docker0`) in `deploy/.env.production` keeps 7880 off public addresses; test a call after setting it.
 - Rooms stay open 10 minutes after everyone left (`empty_timeout` and `departure_timeout`), so a dropped call rejoins
   the same room.
 - The website and the app rejoin by themselves after a network drop or a server restart (about 3 minutes of retries).

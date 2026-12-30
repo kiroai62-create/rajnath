@@ -6,12 +6,14 @@ use App\Domain\Notify\Fcm;
 use App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Web\AssistantController;
 use App\Http\Controllers\Web\CallController;
+use App\Http\Middleware\ApiResponseEnvelope;
 use App\Http\Middleware\SetLocale;
 use App\Support\AppConfig;
 use Illuminate\Support\Facades\Route;
 
 // Versioned API shared by the Flutter app. Docs: docs/api/openapi.yaml
-Route::prefix('v1')->middleware('throttle:api')->group(function () {
+// ApiResponseEnvelope: no-store on signed-in answers and {"error": {code, message}} on every JSON error.
+Route::prefix('v1')->middleware([ApiResponseEnvelope::class, 'throttle:api'])->group(function () {
     Route::get('meta', fn () => response()->json([
         'api_version' => 'v1',
         'brand' => config('brand')['brand.name'],
@@ -49,7 +51,7 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
 
     Route::get('tools', fn () => response()->json(['data' => collect(Tools::TOOLS)->map(fn ($t, $k) => ['slug' => $k, 'title' => $t[0], 'input' => $t[1], 'kind' => $t[2], 'description' => $t[3]])->values()]));
     Route::post('tools/{slug}', [V1\ToolApiController::class, 'compute'])->middleware('throttle:tools');
-    Route::post('analytics/events', [V1\AppAnalyticsController::class, 'store'])->middleware('throttle:analytics');
+    Route::post('analytics/events', [V1\AppAnalyticsController::class, 'store'])->middleware('throttle:app-analytics');
     Route::get('panchang', [V1\ToolApiController::class, 'panchang'])->middleware('throttle:tools');
     Route::get('faq', [V1\ContentApiController::class, 'faq']);
     Route::get('site', [V1\ContentApiController::class, 'site']);

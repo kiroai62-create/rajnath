@@ -5,6 +5,7 @@
         @elseif ($mode === 'off')<span class="badge-ink">Off</span>
         @else<span class="badge-danger">Not connected · {{ $modes[$mode] }}</span>@endif
     </p>
+    @if ($inboundWarning = app(\App\Domain\WhatsApp\WhatsAppConfig::class)->inboundWarning())<p role="alert" class="card mt-3 border-gold-200 bg-gold-50 px-4 py-3 text-sm">{{ $inboundWarning }}</p>@endif
 
     <form method="POST" action="{{ route('admin.whatsapp.save') }}" class="card mt-6 space-y-5 p-5 sm:p-6">
         @csrf @method('PUT')

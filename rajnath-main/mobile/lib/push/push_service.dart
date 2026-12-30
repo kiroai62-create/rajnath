@@ -79,6 +79,9 @@ class PushService {
 
       state.addListener(_onState);
       state.beforeSignOut = unregister;
+      // Every end of the session (also a 401 after "Sign out other devices", an expired token, or signing out
+      // offline) drops this phone's FCM token, so the token the server still holds stops delivering.
+      state.addSignedOutListener(forget);
       _wasSignedIn = state.signedIn;
       if (state.signedIn) await _enable();
     } catch (e) {
@@ -121,6 +124,16 @@ class PushService {
       if (token != null) await state.api.delete('/push-tokens', {'token': token});
     } catch (_) {/* best effort */}
     _registered = null;
+  }
+
+  /// Deletes this phone's FCM registration token after the session ended locally. The server may still hold the
+  /// old token (DELETE /push-tokens needs a valid session, which a 401 no longer has); FCM then reports it as
+  /// unregistered and the account's notifications stop reaching this phone. A new token is registered at the next
+  /// sign-in. Runs in the background so sign-out is never delayed.
+  void forget() {
+    _registered = null;
+    if (!_ready) return;
+    unawaited(FirebaseMessaging.instance.deleteToken().catchError((Object e) => debugPrint('Push token not deleted: $e')));
   }
 
   void _onForeground(RemoteMessage m) {

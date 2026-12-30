@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
 
@@ -96,3 +97,14 @@ String tr(String en, [List<Object?> args = const []]) {
 
 /// [tr] for optional text (tooltips, hints, errors).
 String? trn(String? en) => en == null ? null : tr(en);
+
+/// Formats [d] for display in the app language (month and day names, digits). Falls back to English when the
+/// locale's date data is not loaded (`initializeDateFormatting` runs in main()). Never use it for dates sent to
+/// the server: those must stay `yyyy-MM-dd` with Latin digits.
+String formatDateLocal(DateTime d, String pattern) {
+  try {
+    return DateFormat(pattern, I18n.locale).format(d);
+  } catch (_) {
+    return DateFormat(pattern).format(d);
+  }
+}

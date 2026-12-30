@@ -29,6 +29,8 @@ class CallController extends Controller
 
     private function booking(Request $r, string $ref): object
     {
+        // A suspended or deleted account loses its call room at once, even with a session still open.
+        abort_unless($r->user()?->isActive(), 403);
         $b = DB::table('bookings')->where('ref', $ref)->first();
         abort_unless($b && LiveKit::participant($b, $r->user()), 404);
         if ($r->user()->isStaff() && ! $r->is('api/*')) {

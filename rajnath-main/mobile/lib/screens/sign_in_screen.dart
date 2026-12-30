@@ -77,7 +77,7 @@ class _SignInScreenState extends State<SignInScreen> {
     try {
       await f();
     } on ApiException catch (e) {
-      setState(() { _error = e.message; _fieldErrors = e.fieldErrors; });
+      if (mounted) setState(() { _error = e.message; _fieldErrors = e.fieldErrors; });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -89,19 +89,26 @@ class _SignInScreenState extends State<SignInScreen> {
         // The server checks the number (the Google Play review account signs in by email only).
         if (_phone.text.trim().isEmpty && _method == 'sms') throw ApiException(tr('Enter your mobile number.'));
         if (_emailRequired && _email.text.trim().isEmpty) throw ApiException(tr('Enter your email address. We will send the sign-in code there.'));
+        // Admin › Mobile app may have switched on maintenance or raised the minimum version since the app started.
+        // The app root then shows the maintenance or update screen instead of this one.
+        await widget.state.loadMeta();
+        if (widget.state.gateActive) {
+          throw ApiException(tr(widget.state.maintenanceMessage ?? 'Please update the app to continue.'));
+        }
         final r = await widget.state.api.post('/auth/otp/start', {
           'phone': _phone.text.trim(),
           if (_email.text.trim().isNotEmpty) 'email': _email.text.trim(),
           'method': _method,
           'whatsapp': _whatsapp,
         });
+        if (!mounted) return;
         setState(() => _challenge = r);
         _startTimer((r['resend_in'] as num?)?.toInt() ?? 30);
       });
 
   Future<void> _resend() => _run(() async {
         await widget.state.api.post('/auth/otp/resend', {'challenge': _challenge!['challenge']});
-        _startTimer(30);
+        if (mounted) _startTimer(30);
       });
 
   Future<void> _verify() => _run(() async {
@@ -176,7 +183,7 @@ class _SignInScreenState extends State<SignInScreen> {
               TextButton(onPressed: _busy || _resendIn > 0 ? null : _resend, child: Text(_resendIn > 0 ? tr('Resend code in {0}s', ['$_resendIn']) : tr('Resend code'))),
               TextButton(onPressed: () => setState(() { _challenge = null; _code.clear(); }), child: Text(tr('Use a different email or number'))),
             ],
-            if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!, style: TextStyle(color: scheme.error), semanticsLabel: 'Error: $_error')),
+            if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!, style: TextStyle(color: scheme.error), semanticsLabel: tr('Error: {0}', [_error]))),
           ]),
         ),
       ),

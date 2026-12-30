@@ -2,7 +2,9 @@
 
 namespace App\Support\Pdf;
 
+use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Symfony\Component\Process\Process;
@@ -29,6 +31,37 @@ class Pdf
         if (! is_executable($bin)) {
             throw new RuntimeException('PDF printing is not installed (set PDF_CHROME_BINARY).');
         }
+        // Each print starts a full Chromium (200-300 MB): only a few run at the same time on the server,
+        // the rest wait briefly for a free slot.
+        $slot = $this->slot();
+        try {
+            return $this->print($bin, $html);
+        } finally {
+            $slot->release();
+        }
+    }
+
+    /** Waits up to pdf.slot_wait seconds for one of pdf.concurrency print slots (shared by web and queue). */
+    private function slot(): Lock
+    {
+        $slots = max(1, (int) config('pdf.concurrency', 2));
+        // a slot frees itself if the process dies: two print attempts plus a margin
+        $ttl = 2 * (int) config('pdf.timeout', 45) + 15;
+        $deadline = microtime(true) + (int) config('pdf.slot_wait', 30);
+        do {
+            for ($i = 0; $i < $slots; $i++) {
+                $lock = Cache::lock('pdf:print-slot:'.$i, $ttl);
+                if ($lock->get()) {
+                    return $lock;
+                }
+            }
+            usleep(250_000);
+        } while (microtime(true) < $deadline);
+        throw new RuntimeException('PDF printing is busy, please try again in a minute.');
+    }
+
+    private function print(string $bin, string $html): string
+    {
         $meta = '<meta http-equiv="Content-Security-Policy" content="'.self::CSP.'">';
         $html = preg_replace('/<head>/i', '<head>'.$meta, $html, 1) ?? $html;
         $dir = storage_path('app/pdf-tmp/'.Str::random(24));

@@ -246,7 +246,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: HomeTab(state: offline, onOpenServices: () {}))));
     await tester.pumpAndSettle();
     expect(find.text('VEDIC ASTROLOGY · VASTU · REMEDIES'), findsOneWidget);
-    expect(find.textContaining('30+ years of practice'), findsOneWidget);
+    expect(find.textContaining('30+ years of consulting experience'), findsOneWidget);
     expect(find.text('Photo gallery'), findsOneWidget);
 
     final online = AppState(_api({'GET /profile': (_) => {'data': _profile}}, []));

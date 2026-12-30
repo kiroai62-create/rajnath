@@ -7,6 +7,7 @@ use App\Domain\Ledger\Ledger;
 use App\Domain\Payments\Checkout;
 use App\Domain\Privacy\PrivacyService;
 use App\Domain\Puja\PujaBookings;
+use App\Domain\Puja\PujaRequests;
 use App\Models\BirthProfile;
 use App\Models\Offering;
 use App\Models\OfferingVariant;
@@ -98,7 +99,20 @@ class OperationsTest extends TestCase
         $o->forceFill(['status' => 'active'])->save();
         $v = $o->variants()->first() ?? $o->variants()->create(['ref' => (string) Str::ulid(), 'name' => 'Standard', 'mode' => 'report', 'participants' => 1, 'active' => true]);
         $v->forceFill(['price_minor' => $price, 'active' => true, 'mode' => in_array($v->mode, Slots::SLOT_MODES, true) ? 'report' : $v->mode])->save();
+        // Online puja is retired (request form instead) and no longer sold; orders bought before that still exist,
+        // so for those families the test creates the legacy order the way it was sold then.
+        $familyCode = DB::table('service_families')->where('id', $o->family_id)->value('code');
+        $retired = in_array($familyCode, PujaRequests::RETIRED_FAMILIES, true);
+        if ($retired) {
+            DB::table('service_families')->where('id', $o->family_id)->update(['code' => 'legacy_tmp']);
+        }
         $r = app(Checkout::class)->startServiceOrder($u, $v->fresh(), false, 'k-'.uniqid());
+        if ($retired) {
+            DB::table('service_families')->where('id', $o->family_id)->update(['code' => $familyCode]);
+            $snap = json_decode((string) DB::table('orders')->where('id', $r['order']->id)->value('snapshot'), true);
+            $snap['offering']['family'] = $familyCode;
+            DB::table('orders')->where('id', $r['order']->id)->update(['snapshot' => json_encode($snap)]);
+        }
         $this->capture($r['order']);
 
         return DB::table('orders')->find($r['order']->id);

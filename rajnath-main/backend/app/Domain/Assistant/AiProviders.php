@@ -8,6 +8,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use Throwable;
 
@@ -87,6 +88,54 @@ class AiProviders
     public const MODEL_PATTERN = '/^[A-Za-z0-9@\/._:\-]{1,100}$/';
 
     /** Same providers, for one job. A provider chosen with prefer() stays chosen. */
+    /** Unix time (seconds) after which no further AI request is started; null = no overall limit. */
+    private ?float $deadline = null;
+
+    /**
+     * Every request made through the copy ends by $deadline (unix time): each HTTP timeout is cut to the time left
+     * and no provider or key is tried once less than 10 seconds remain. Used by background jobs that must finish
+     * well before the queue kills them.
+     */
+    public function withDeadline(?float $deadline): static
+    {
+        $c = clone $this;
+        $c->deadline = $deadline;
+
+        return $c;
+    }
+
+    /**
+     * The provider that would really write first: the first in order() with a model for the job (for photos, one
+     * that reads images; complete() skips the others). For the "Now first" preview in Admin › AI.
+     */
+    public function firstWriter(bool $images = false): ?string
+    {
+        foreach ($this->order() as $p) {
+            if (($images ? $this->visionModel($p) : $this->model($p)) !== '') {
+                return $p;
+            }
+        }
+
+        return null;
+    }
+
+    /** Seconds left before the deadline (PHP_INT_MAX without one). */
+    public function secondsLeft(): int
+    {
+        return $this->deadline === null ? PHP_INT_MAX : (int) floor($this->deadline - microtime(true));
+    }
+
+    /** The timeout for one request, cut to the time left; throws when the deadline is (almost) reached. */
+    private function timeoutWithinDeadline(string $p, int $timeout): int
+    {
+        $left = $this->secondsLeft();
+        if ($left < 10) {
+            throw new RuntimeException($this->label($p).': out of time');
+        }
+
+        return min($timeout, $left);
+    }
+
     public function withPurpose(string $purpose): static
     {
         $c = clone $this;
@@ -422,11 +471,16 @@ class AiProviders
     {
         $base = (string) ($this->providers()[$p]['base'] ?? '');
         if (! empty($this->providers()[$p]['custom'])) {
-            // Admin-entered address: https only and never a private network (checked again here against DNS changes).
+            // Admin-entered address: https only and never a private network. Checked on every call and the connection is
+            // pinned to the approved IP (no DNS rebinding); redirects are never followed (see httpOptions()).
             $host = (string) parse_url($base, PHP_URL_HOST);
-            if (! str_starts_with($base, 'https://') || ($err = Cache::remember('ai.safehost.'.md5($host), 600, fn () => SafeHost::check($host) ?? '')) !== '') {
-                throw new RuntimeException($this->label($p).': address not allowed'.(isset($err) && $err ? ' ('.$err.')' : ''));
+            [$err, $ip] = str_starts_with($base, 'https://') ? SafeHost::vet($host) : ['https only', null];
+            if ($err !== null) {
+                throw new RuntimeException($this->label($p).': address not allowed ('.$err.')');
             }
+            $port = (int) (parse_url($base, PHP_URL_PORT) ?: 443);
+            $this->pinned[$p] = ['allow_redirects' => false]
+                + ($ip ? ['curl' => [CURLOPT_RESOLVE => [$host.':'.$port.':'.(str_contains($ip, ':') ? '['.$ip.']' : $ip)]]] : []);
         }
         if ($p === 'cloudflare') {
             $acct = (string) $this->settings->get('ai.cloudflare.account_id');
@@ -439,15 +493,25 @@ class AiProviders
         return $base.'/chat/completions';
     }
 
+    /** @var array<string, array<string, mixed>> HTTP options for admin-entered providers, set by url() */
+    private array $pinned = [];
+
+    /** Guzzle options for the provider's last url(): custom providers get no redirects and a pinned IP. */
+    private function httpOptions(string $p): array
+    {
+        return empty($this->providers()[$p]['custom']) ? [] : ($this->pinned[$p] ?? ['allow_redirects' => false]);
+    }
+
     /** One HTTP request to a provider with one key. */
     private function send(string $p, string $key, array $body, int $timeout): Response
     {
-        $req = Http::withToken($key)->acceptJson()->timeout($timeout)->connectTimeout(5);
+        $url = $this->url($p);
+        $req = Http::withToken($key)->acceptJson()->timeout($timeout)->connectTimeout(5)->withOptions($this->httpOptions($p));
         if ($p === 'openrouter') {
             $req = $req->withHeaders(['HTTP-Referer' => (string) config('app.url'), 'X-Title' => (string) config('app.name')]);
         }
 
-        return $req->post($this->url($p), $body);
+        return $req->post($url, $body);
     }
 
     /**
@@ -459,6 +523,7 @@ class AiProviders
         $last = null;
         $model = (string) ($body['model'] ?? '');
         foreach ($this->keysToTry($p) as $key) {
+            $timeout = $this->timeoutWithinDeadline($p, $timeout);
             $t0 = hrtime(true);
             $ms = fn () => (int) ((hrtime(true) - $t0) / 1e6);
             try {
@@ -620,6 +685,11 @@ class AiProviders
         $attempts = [];
         $order = $this->order();
         foreach ($order as $p) {
+            if ($this->secondsLeft() < 10) {
+                $attempts[] = ['provider' => $p, 'model' => $images ? $this->visionModel($p) : $this->model($p), 'ok' => false, 'error' => 'not tried: out of time'];
+
+                continue;
+            }
             $model = $images ? $this->visionModel($p) : $this->model($p);
             if ($model === '') {
                 $attempts[] = ['provider' => $p, 'model' => '', 'ok' => false, 'error' => 'no model that reads photos (set "Model for photos")'];
@@ -709,8 +779,12 @@ class AiProviders
                         $args = json_decode((string) ($call['function']['arguments'] ?? '{}'), true);
                         try {
                             $result = $runTool((string) ($call['function']['name'] ?? ''), is_array($args) ? $args : []);
+                        } catch (ValidationException $e) {
+                            $result = ['error' => mb_substr((string) collect($e->errors())->flatten()->first(), 0, 300)];
                         } catch (Throwable $e) {
-                            $result = ['error' => mb_substr($e->getMessage(), 0, 300)];
+                            // Internal details (SQL, gateway errors) never go to the model, which could repeat them.
+                            report($e);
+                            $result = ['error' => 'This lookup failed. Offer the office phone or try again.'];
                         }
                         $convo[] = ['role' => 'tool', 'tool_call_id' => (string) ($call['id'] ?? ''), 'name' => (string) ($call['function']['name'] ?? ''),
                             'content' => mb_substr((string) json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 0, 12000)];
@@ -757,7 +831,8 @@ class AiProviders
 
         return Cache::remember('ai.models.'.$p.'.'.substr(hash('sha256', $keys[0]), 0, 12), 600, function () use ($p, $keys) {
             try {
-                $res = Http::withToken($keys[0])->acceptJson()->timeout(15)->connectTimeout(5)->get(substr($this->url($p), 0, -strlen('/chat/completions')).'/models');
+                $url = substr($this->url($p), 0, -strlen('/chat/completions')).'/models';
+                $res = Http::withToken($keys[0])->acceptJson()->timeout(15)->connectTimeout(5)->withOptions($this->httpOptions($p))->get($url);
                 if (! $res->successful()) {
                     return [];
                 }
@@ -786,7 +861,7 @@ class AiProviders
         $prepared = [];
         foreach ($ids as $p) {
             try {
-                $prepared[$p] = ['url' => $this->url($p), 'key' => ($this->readyKeys($p) ?: $this->keys($p))[0],
+                $prepared[$p] = ['url' => $this->url($p), 'options' => $this->httpOptions($p), 'key' => ($this->readyKeys($p) ?: $this->keys($p))[0],
                     'body' => $this->body($p, [['role' => 'user', 'content' => 'Reply with the single word OK.']], 300)];
             } catch (Throwable $e) {
                 $prepared[$p] = ['error' => $e->getMessage()];
@@ -797,7 +872,7 @@ class AiProviders
             $out = [];
             foreach ($prepared as $p => $r) {
                 if (! isset($r['error'])) {
-                    $req = $pool->as($p)->withToken($r['key'])->acceptJson()->timeout(30)->connectTimeout(5);
+                    $req = $pool->as($p)->withToken($r['key'])->acceptJson()->timeout(30)->connectTimeout(5)->withOptions($r['options']);
                     if ($p === 'openrouter') {
                         $req = $req->withHeaders(['HTTP-Referer' => (string) config('app.url'), 'X-Title' => (string) config('app.name')]);
                     }

@@ -141,7 +141,7 @@ class _BlogScreenState extends State<BlogScreen> {
               if (_error != null)
                 ErrorPanel(message: _error!.message, offline: _error!.isOffline, onRetry: () => _fetch(reset: _items.isEmpty))
               else if (_loading)
-                const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(semanticsLabel: 'Loading articles')))
+                Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator(semanticsLabel: tr('Loading articles'))))
               else if (_items.isEmpty)
                 Padding(
                   padding: const EdgeInsets.all(24),

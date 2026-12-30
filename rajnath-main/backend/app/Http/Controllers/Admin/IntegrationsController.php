@@ -104,7 +104,7 @@ class IntegrationsController extends Controller
         $jobs = [];
         foreach (AiProviders::JOBS as $job => $label) {
             $jobAi = $ai->withPurpose($job);
-            $first = $jobAi->order()[0] ?? null;
+            $first = $jobAi->firstWriter($job === 'palm');
             $jobs[$job] = ['label' => $label, 'provider' => (string) $this->settings->get("ai.route.$job"), 'model' => (string) $this->settings->get("ai.route.$job.model"),
                 'first' => $first ? $ai->label($first).' · '.($job === 'palm' ? $jobAi->visionModel($first) : $jobAi->model($first)) : null];
         }

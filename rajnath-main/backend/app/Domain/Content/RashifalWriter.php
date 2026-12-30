@@ -10,6 +10,7 @@ use App\Support\Settings\SettingsRepository;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeZone;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 use Throwable;
@@ -53,11 +54,39 @@ class RashifalWriter
      * Makes sure the current period (and, near its end, the next one) has a reading for every
      * subject. Returns the number of readings written.
      */
-    public function ensureCurrent(?CarbonImmutable $today = null, int $maxCalls = 6): int
+    /** Unix time by which every AI request of this run must end (null = no limit). */
+    private ?float $deadline = null;
+
+    /** True when the last ensureCurrent() did nothing because another run was still writing. */
+    public bool $skippedBusy = false;
+
+    /**
+     * Writes missing readings (at most $maxCalls AI calls). Only one run writes at a time (hourly schedule and the
+     * WriteAiRashifal job share a lock), and with $deadline every AI request ends in time.
+     */
+    public function ensureCurrent(?CarbonImmutable $today = null, int $maxCalls = 6, ?float $deadline = null): int
     {
+        $this->skippedBusy = false;
         if (! $this->enabled()) {
             return 0;
         }
+        $lock = Cache::lock('rashifal-writer.run', 3600);
+        if (! $lock->get()) {
+            $this->skippedBusy = true;
+
+            return 0;
+        }
+        $this->deadline = $deadline;
+        try {
+            return $this->writeMissing($today, $maxCalls);
+        } finally {
+            $this->deadline = null;
+            $lock->release();
+        }
+    }
+
+    private function writeMissing(?CarbonImmutable $today, int $maxCalls): int
+    {
         $today ??= CarbonImmutable::now('Asia/Kolkata')->startOfDay();
         $written = 0;
         $calls = 0;
@@ -144,7 +173,7 @@ class RashifalWriter
         PLANETARY DATA
         {$sky}
         TXT;
-        [$provider] = $result = $this->ai->withPurpose('rashifal')->complete([
+        [$provider] = $result = $this->ai->withPurpose('rashifal')->withDeadline($this->deadline)->complete([
             ['role' => 'system', 'content' => 'You are the Rashifal writer for Acharya Dr. Rajnath Jha\'s website (Vedic astrology, Patna). You write clear, warm, accurate horoscopes from the given transit data and return strict JSON.'],
             ['role' => 'user', 'content' => $prompt],
         ], 8000);
