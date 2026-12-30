@@ -5,6 +5,7 @@ namespace App\Domain\Analytics;
 use App\Domain\Astro\ToolDisplay;
 use App\Domain\Astro\Tools;
 use App\Support\Business;
+use App\Support\Pdf\PdfBranding;
 use App\Support\Settings\SettingsRepository;
 use Illuminate\Support\Carbon;
 
@@ -15,7 +16,7 @@ use Illuminate\Support\Carbon;
  */
 class ToolPdf
 {
-    public const FIELDS = ['enabled', 'title', 'accent', 'intro', 'closing', 'disclaimer', 'watermark', 'paper', 'show_charts', 'show_contact', 'show_birth', 'hide_sections'];
+    public const FIELDS = ['enabled', 'title', 'accent', 'intro', 'closing', 'disclaimer', 'watermark', 'paper', 'show_charts', 'show_contact', 'show_birth', 'show_cta', 'hide_sections'];
 
     public const DEFAULT = [
         'enabled' => true,
@@ -29,6 +30,7 @@ class ToolPdf
         'show_charts' => true,
         'show_contact' => true,
         'show_birth' => true,
+        'show_cta' => true,
         'hide_sections' => [],
     ];
 
@@ -124,6 +126,7 @@ class ToolPdf
             'tagline' => (string) $this->settings->get('brand.tagline', ''),
             'contact' => array_filter([$business->phone(), $business->email(), parse_url((string) config('app.url'), PHP_URL_HOST), $business->addressLine()]),
             'reference' => $reference, 'made' => Carbon::now('Asia/Kolkata')->format('d M Y, g:i A'), 'lang' => 'en',
+            'branding' => app(PdfBranding::class)->for($slug),
         ])->render();
     }
 }

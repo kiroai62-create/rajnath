@@ -23,6 +23,7 @@
     section { break-inside: avoid; } .note { background: #f7f4ea; border: 1px solid #e6d9b3; padding: 7pt 9pt; font-size: 9pt; margin-top: 14pt; }
     .closing { margin-top: 16pt; padding: 9pt 11pt; border-left: 3pt solid {{ $accent }}; background: {{ $accent }}12; }
     .foot { margin-top: 18pt; font-size: 8.5pt; color: #555c7a; border-top: 1px solid #e3e5ef; padding-top: 6pt; }
+    @include('pdf.partials.branding-css', ['b' => $branding, 'accent' => $accent])
     .wm { position: fixed; top: 42%; left: 0; right: 0; text-align: center; font-size: 54pt; font-weight: 700; color: {{ $accent }}; opacity: .07; transform: rotate(-28deg); z-index: -1; }
 </style>
 </head>
@@ -63,6 +64,7 @@
     @if (! empty($display['note']))<p class="note">{{ $display['note'] }}</p>@endif
 
     @if (trim((string) $t['closing']) !== '')<p class="closing">{{ $t['closing'] }}</p>@endif
+    @include('pdf.partials.branding', ['b' => $branding, 'cta' => (bool) ($t['show_cta'] ?? true), 'showContact' => ! $t['show_contact']])
     <div class="foot">
         @if (trim((string) $t['disclaimer']) !== ''){{ $t['disclaimer'] }}<br>@endif
         @if ($t['show_contact'] && $contact){{ $brand }} · {{ implode(' · ', $contact) }}@endif

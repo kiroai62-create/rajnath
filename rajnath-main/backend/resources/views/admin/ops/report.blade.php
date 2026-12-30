@@ -23,9 +23,9 @@
             @if ($j->ai_drafted_at ?? null)
                 <p class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">AI draft written {{ \Illuminate\Support\Carbon::parse($j->ai_drafted_at)->diffForHumans() }} ({{ $j->ai_provider }}). Read every section, correct or add anything you want (you can also rewrite one section with AI), then press <strong>Approve &amp; send</strong>. The customer sees nothing until you approve; then they get it by app, email and WhatsApp.</p>
             @elseif ($j->ai_error ?? null)
-                <p class="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">AI draft failed: {{ $j->ai_error }}</p>
-            @elseif ($j->status === 'in_preparation' && $aiReady)
-                <p class="rounded-xl bg-ivory-100 p-3 text-sm">The AI is writing the draft. Refresh in a minute, or press “Write with AI now”.</p>
+                <p class="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">AI draft failed: {{ $j->ai_error }} — choose another AI below and press “Write the report with AI now”, or write it by hand.</p>
+            @elseif ($j->status === 'in_preparation' && $aiReady && ! $aiBusy)
+                <p class="rounded-xl bg-ivory-100 p-3 text-sm">The AI is writing the draft. Refresh in a minute, or choose an AI below and press “Write the report with AI now”.</p>
             @endif
             @foreach ($defs as $k => $h)
                 @php $isNote = $k === \App\Domain\Reports\ReportJobs::NOTE; $len = mb_strlen((string) old("sections.$k", $sections[$k] ?? '')); @endphp
@@ -43,17 +43,13 @@
                 @if ($due > 0)<p class="text-right text-xs text-ink-600">The customer sees a preview and pays the balance of {{ \App\Support\Money::format($due) }} to download the full PDF.</p>@endif
             @elseif ($j->approved_at ?? null)<p class="text-sm text-ink-600">Approved {{ \Illuminate\Support\Carbon::parse($j->approved_at)->tz('Asia/Kolkata')->format('d M Y, g:i A') }}.</p>@endif
         </form>
-        <form method="POST" action="{{ route('admin.ops.report.ai.section', $j->ref) }}" id="ai-section" class="hidden">@csrf<input type="hidden" name="provider" value="" data-ai-mirror></form>
+        <form method="POST" action="{{ route('admin.ops.report.ai.section', $j->ref) }}" id="ai-section" class="hidden">@csrf<input type="hidden" name="provider" value="{{ $aiPick['provider'] }}" data-ai-mirror="provider"><input type="hidden" name="model" value="{{ $aiPick['model'] }}" data-ai-mirror="model"></form>
         @if ($j->status === 'in_preparation' && $aiReady && $chart)
-            <div class="xl:col-start-2 flex flex-wrap items-end gap-3">
-                <label class="text-sm">AI to use
-                    <select name="provider" form="ai-whole" class="input min-h-10" x-data="aiMirror" @change="mirror">
-                        <option value="">Default for reports{{ $aiDefault ? ' ('.($aiChoices[$aiDefault] ?? $aiDefault).')' : ' (automatic order)' }}</option>
-                        @foreach ($aiChoices as $id => $label)<option value="{{ $id }}">{{ $label }}</option>@endforeach
-                    </select></label>
-                <span class="text-xs text-ink-600">Used by "Write with AI" and every "Rewrite with AI". If it fails, the next AI answers.</span>
+            <div class="xl:col-start-2">
+                <x-ai-picker form="ai-whole" :choices="$aiChoices" :default="$aiDefault" :pick="$aiPick" job="reports" :busy="$aiBusy">
+                    <form method="POST" id="ai-whole" action="{{ route('admin.ops.report.ai', $j->ref) }}" onsubmit="return confirm('Replace the current text with a new AI draft?')">@csrf<button class="btn-primary min-h-10" @disabled($aiBusy)>{{ ($j->ai_drafted_at ?? null) ? 'Rewrite the whole report with AI' : 'Write the report with AI now' }}</button></form>
+                </x-ai-picker>
             </div>
-            <form method="POST" id="ai-whole" action="{{ route('admin.ops.report.ai', $j->ref) }}" class="xl:col-start-2" onsubmit="return confirm('Replace the current text with a new AI draft?')">@csrf<button class="btn-outline">{{ ($j->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI now' }}</button></form>
         @endif
     </div>
 </x-layouts.admin>

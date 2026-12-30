@@ -18,6 +18,7 @@
     .charts { display: flex; gap: 18pt; justify-content: center; flex-wrap: wrap; } .charts figure { width: 230pt; margin: 0; text-align: center; } .charts svg { width: 230pt; height: auto; }
     section { break-inside: avoid; } .note { background: #f7f4ea; border: 1px solid #e6d9b3; padding: 7pt 9pt; font-size: 9pt; margin-top: 16pt; }
     .stamp { margin-top: 22pt; font-size: 9pt; color: #555c7a; }
+    @include('pdf.partials.branding-css', ['b' => $branding, 'accent' => '#b8891d'])
 </style>
 </head>
 <body>
@@ -26,5 +27,6 @@
         <div class="right muted">{!! $headRight ?? '' !!}</div>
     </div>
     @yield('content')
+    @include('pdf.partials.branding', ['b' => $branding, 'cta' => $cta ?? true, 'hi' => ($lang ?? 'en') === 'hi'])
 </body>
 </html>

@@ -18,7 +18,8 @@ class Documents
     {
         return view('pdf.invoice', ['inv' => $inv, 'sup' => json_decode($inv->supplier, true), 'buyer' => json_decode($inv->buyer, true), 'lines' => json_decode($inv->lines, true),
             'order' => DB::table('orders')->find($inv->order_id), 'original' => $inv->invoice_id ? DB::table('invoices')->find($inv->invoice_id) : null,
-            'title' => ($inv->type === 'invoice' ? 'Tax invoice ' : 'Credit note ').$inv->number, 'brand' => json_decode($inv->supplier, true)['legal_name'] ?? config('brand')['brand.name'], 'lang' => 'en'])->render();
+            'title' => ($inv->type === 'invoice' ? 'Tax invoice ' : 'Credit note ').$inv->number, 'brand' => json_decode($inv->supplier, true)['legal_name'] ?? config('brand')['brand.name'], 'lang' => 'en',
+            'branding' => app(PdfBranding::class)->for('invoice'), 'cta' => false])->render();
     }
 
     /** Completed expert report (report_jobs row). */
@@ -31,7 +32,7 @@ class Documents
         return view('pdf.report', ['title' => $title, 'subjects' => $job->subjects ? json_decode($job->subjects, true) : [], 'chart' => $job->chart ? json_decode($job->chart, true) : null,
             'defs' => ReportJobs::sections($job->offering_slug), 'sections' => $job->sections ? json_decode($job->sections, true) : [], 'kind' => 'report',
             'completedAt' => $job->completed_at ? Carbon::parse($job->completed_at)->tz('Asia/Kolkata')->format('d M Y') : '',
-            'brand' => config('brand')['brand.name'], 'lang' => $job->language === 'hi' ? 'hi' : 'en'])->render();
+            'brand' => config('brand')['brand.name'], 'lang' => $job->language === 'hi' ? 'hi' : 'en', 'branding' => app(PdfBranding::class)->for($job->offering_slug ?: 'report')])->render();
     }
 
     /** Completed palmistry report (palm_readings row). */
@@ -40,7 +41,7 @@ class Documents
         return view('pdf.report', ['title' => 'Palmistry report', 'subjects' => [], 'chart' => null, 'defs' => PalmReadings::SECTIONS,
             'sections' => $r->report ? json_decode($r->report, true) : [], 'kind' => 'palm',
             'completedAt' => $r->completed_at ? Carbon::parse($r->completed_at)->tz('Asia/Kolkata')->format('d M Y') : '',
-            'brand' => config('brand')['brand.name'], 'lang' => 'en'])->render();
+            'brand' => config('brand')['brand.name'], 'lang' => 'en', 'branding' => app(PdfBranding::class)->for('palmistry')])->render();
     }
 
     public function download(string $html, string $filename): Response

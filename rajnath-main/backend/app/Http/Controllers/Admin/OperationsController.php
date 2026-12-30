@@ -2,21 +2,24 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Domain\Assistant\AiProviders;
 use App\Domain\Booking\Slots;
 use App\Domain\Content\HoroscopeTypes;
 use App\Domain\Meetings\Meetings;
 use App\Domain\Notify\Notifier;
-use App\Domain\Puja\PujaBookings;
 use App\Domain\Payments\PaymentPlan;
+use App\Domain\Puja\PujaBookings;
 use App\Domain\Reports\ReportDrafter;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Support\Tickets;
 use App\Http\Controllers\Controller;
+use App\Jobs\DraftReportWithAi;
 use App\Models\User;
 use App\Support\Audit\AuditLogger;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -224,55 +227,81 @@ class OperationsController extends Controller
         $j = $this->row('report_jobs', $ref);
 
         $order = DB::table('orders')->find($j->order_id);
+        $reportAi = app(AiProviders::class)->withPurpose('report');
+        $default = $reportAi->preferred();
 
         return view('admin.ops.report', ['j' => $j, 'defs' => ReportJobs::sections($j->offering_slug), 'sections' => $j->sections ? json_decode($j->sections, true) : [],
             'chart' => $j->chart ? json_decode($j->chart, true) : null, 'subjects' => $j->subjects ? json_decode($j->subjects, true) : [],
             'order' => $order, 'due' => $order ? PaymentPlan::balanceDue($order) : 0, 'aiReady' => app(ReportDrafter::class)->available(),
-            'aiChoices' => app(\App\Domain\Assistant\AiProviders::class)->choices(), 'aiDefault' => app(\App\Domain\Assistant\AiProviders::class)->withPurpose('report')->preferred()]);
+            'aiChoices' => $reportAi->choices(), 'aiDefault' => $default ? $reportAi->label($default).' · '.$reportAi->model($default) : null,
+            'aiPick' => session('ai_pick.report', ['provider' => '', 'model' => '']), 'aiBusy' => Cache::get(ReportDrafter::busyKey((int) $j->id))]);
+    }
+
+    /**
+     * The AI and model staff chose on the report page (validated); remembered for the next press in this session.
+     *
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function aiPick(Request $request, AiProviders $ai): array
+    {
+        $d = $request->validate(['provider' => ['nullable', 'string', Rule::in(array_keys($ai->providers()))], 'model' => ['nullable', 'string', 'max:100', 'regex:'.AiProviders::MODEL_PATTERN]],
+            ['model.regex' => 'The model name may contain letters, digits and @ / . _ : - only.']);
+        $provider = ($d['provider'] ?? '') ?: null;
+        $model = $provider ? (trim((string) ($d['model'] ?? '')) ?: null) : null;
+        session(['ai_pick.report' => ['provider' => (string) $provider, 'model' => (string) $model]]);
+
+        return [$provider, $model];
     }
 
     /** Rewrites one section with AI; Acharya Ji's edits in the other sections stay. */
-    public function redraftReportSection(Request $request, string $ref, ReportDrafter $drafter): RedirectResponse
+    public function redraftReportSection(Request $request, string $ref, ReportDrafter $drafter, AiProviders $ai): RedirectResponse
     {
         $this->authorize('reports.fulfil');
         $j = $this->row('report_jobs', $ref);
-        $v = $request->validate(['section' => ['required', 'string', 'max:40'], 'provider' => ['nullable', 'string', 'max:40']]);
-        $key = (string) $v['section'];
+        $key = (string) $request->validate(['section' => ['required', 'string', 'max:40']])['section'];
+        [$provider, $model] = $this->aiPick($request, $ai);
         if (! $drafter->available()) {
-            return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI assistant).']);
+            return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI).']);
         }
         try {
-            $drafter->redraftSection($j, $key, $v['provider'] ?? null);
+            $drafter->redraftSection($j, $key, $provider, $model);
         } catch (\Throwable $e) {
             report($e);
 
-            return back()->withErrors(['sections' => 'AI could not rewrite this section: '.mb_substr($e->getMessage(), 0, 200)]);
+            return back()->withErrors(['sections' => 'AI could not rewrite this section: '.mb_substr($e->getMessage(), 0, 300)]);
         }
 
-        return back()->with('status', '“'.(ReportJobs::sections($j->offering_slug)[$key] ?? $key).'” rewritten with AI. Please read it before approving.');
+        return back()->with('status', '“'.(ReportJobs::sections($j->offering_slug)[$key] ?? $key).'” rewritten with AI. '.$drafter->lastAttempts().' Please read it before approving.');
     }
 
-    /** Writes (or rewrites) the AI draft now; the team reviews it before publishing. */
-    public function redraftReport(Request $request, string $ref, ReportDrafter $drafter): RedirectResponse
+    /**
+     * Writes (or rewrites) the whole AI draft in the background with the AI staff chose (a full report takes a few
+     * minutes; the page refreshes by itself). The chosen AI is tried first, the others take over if it fails.
+     */
+    public function redraftReport(Request $request, string $ref, ReportDrafter $drafter, AiProviders $ai): RedirectResponse
     {
         $this->authorize('reports.fulfil');
         $j = $this->row('report_jobs', $ref);
+        [$provider, $model] = $this->aiPick($request, $ai);
         if ($j->status !== 'in_preparation') {
             return back()->withErrors(['sections' => 'Only reports in preparation can be drafted.']);
         }
         if (! $drafter->available()) {
-            return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI assistant).']);
+            return back()->withErrors(['sections' => 'AI is not switched on (Admin › AI).']);
         }
-        try {
-            $drafter->draft($j, (string) $request->input('provider') ?: null);
-        } catch (\Throwable $e) {
-            report($e);
-            DB::table('report_jobs')->where('id', $j->id)->update(['ai_error' => mb_substr($e->getMessage(), 0, 250)]);
-
-            return back()->withErrors(['sections' => 'AI draft failed: '.mb_substr($e->getMessage(), 0, 200)]);
+        $label = $provider ? $ai->label($provider).($model ? ' ('.$model.')' : '') : 'the default AI for reports';
+        Cache::put(ReportDrafter::busyKey((int) $j->id), ['by' => $label, 'at' => now()->toIso8601String()], now()->addMinutes(30));
+        DB::table('report_jobs')->where('id', $j->id)->update(['ai_error' => null]);
+        DraftReportWithAi::dispatch((int) $j->id, $provider, $model);
+        if (Cache::has(ReportDrafter::busyKey((int) $j->id))) {
+            return back()->with('status', "The AI is writing the report with $label. This page refreshes by itself; if that AI fails or reaches a limit, the next one takes over.");
+        }
+        $fresh = DB::table('report_jobs')->find($j->id);
+        if ($fresh->ai_error) {
+            return back()->withErrors(['sections' => 'AI draft failed: '.mb_substr($fresh->ai_error, 0, 250)]);
         }
 
-        return back()->with('status', 'AI draft written. Please read every section, correct anything needed, then approve.');
+        return back()->with('status', 'AI draft written ('.$fresh->ai_provider.'). Please read every section, correct anything needed, then approve.');
     }
 
     public function saveReport(Request $request, string $ref, ReportJobs $jobs): RedirectResponse

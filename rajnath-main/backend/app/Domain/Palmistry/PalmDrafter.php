@@ -7,6 +7,7 @@ use App\Domain\Content\RashifalWriter;
 use App\Domain\Notify\StaffAlerts;
 use App\Support\Audit\AuditLogger;
 use App\Support\Settings\SettingsRepository;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -21,14 +22,34 @@ class PalmDrafter
 {
     public function __construct(private AiProviders $ai, private SettingsRepository $settings, private AuditLogger $audit) {}
 
+    /** @var list<array{provider: string, model: string, ok: bool, error: ?string}> every provider tried for the last draft */
+    private array $attempts = [];
+
     public function available(): bool
     {
-        return (bool) $this->settings->get('ai.palm.enabled', true) && $this->ai->available();
+        return (bool) $this->settings->get('ai.palm.enabled', true) && $this->ai->withPurpose('palm')->available();
     }
 
-    /** @return array<string, string> the drafted sections (saved on the reading) */
-    public function draft(object $r, ?string $provider = null): array
+    /** Cache key that marks a draft being written in the background (the editor shows "AI is writing…"). */
+    public static function busyKey(int $readingId): string
     {
+        return 'ai.drafting.palm.'.$readingId;
+    }
+
+    /** Who wrote the last draft and which providers failed before it (shown to staff). */
+    public function lastAttempts(): string
+    {
+        return $this->ai->describeAttempts($this->attempts);
+    }
+
+    /**
+     * @param  string|null  $provider  AI chosen by staff (null = the "Palmistry" choice in Admin › AI, then the order)
+     * @param  string|null  $model  model chosen for that AI (null = its model for photos)
+     * @return array<string, string> the drafted sections (saved on the reading)
+     */
+    public function draft(object $r, ?string $provider = null, ?string $model = null): array
+    {
+        $this->attempts = [];
         if (! in_array($r->status, ['submitted', 'in_review'], true) || ! $r->left_photo || ! $r->right_photo) {
             throw new RuntimeException('The palm photos are not there yet.');
         }
@@ -56,13 +77,16 @@ class PalmDrafter
             ['type' => 'image_url', 'image_url' => ['url' => $img($r->left_photo)]],
             ['type' => 'image_url', 'image_url' => ['url' => $img($r->right_photo)]],
         ]]];
-        $json = [];
-        $used = '';
-        for ($try = 0; $try < 2 && count(array_filter($json)) < 3; $try++) {
-            [$p, $model, $text] = $this->ai->withPurpose('palm')->prefer($provider)->complete($messages, min(16000, $words * count($keys) * 3 + 1500));
-            $used = $p.' · '.$model;
-            $json = RashifalWriter::extractJson($text);
-        }
+        // A reply without a real overview (a model that could not see the photos, or not JSON) goes to the next AI.
+        $usable = function (string $text): bool {
+            $j = RashifalWriter::extractJson($text);
+
+            return is_string($j['overview'] ?? null) && mb_strlen(trim($j['overview'])) >= 50 && count(array_filter($j, fn ($v) => is_string($v) && trim($v) !== '')) >= 3;
+        };
+        $ai = $this->ai->withPurpose('palm')->prefer($provider, $model);
+        [$p, $usedModel, $text, , , , $this->attempts] = $ai->complete($messages, min(16000, $words * count($keys) * 3 + 1500), $usable);
+        $used = $this->ai->label($p).' · '.$usedModel;
+        $json = RashifalWriter::extractJson($text);
         $sections = [];
         foreach ($keys as $k) {
             $sections[$k] = is_string($json[$k] ?? null) ? trim(preg_replace('/^#+\s*/m', '', $json[$k])) : '';
@@ -73,23 +97,28 @@ class PalmDrafter
         DB::table('palm_readings')->where('id', $r->id)->whereIn('status', ['submitted', 'in_review'])->update([
             'report' => json_encode($sections, JSON_UNESCAPED_UNICODE), 'status' => 'in_review', 'ai_drafted_at' => now(), 'ai_provider' => mb_substr($used, 0, 60), 'ai_error' => null, 'updated_at' => now(),
         ]);
-        $this->audit->record('palm.ai_drafted', null, ['reading' => $r->ref], null, 'system');
+        $this->audit->record('palm.ai_drafted', null, ['reading' => $r->ref, 'written_by' => $used, 'chosen' => $provider, 'tried' => collect($this->attempts)->pluck('provider')->values()->all()], null, 'system');
 
         return $sections;
     }
 
-    public function draftAndNotify(int $id): void
+    /** Background draft (job). $rewrite: staff asked for it, so an existing draft is replaced. */
+    public function draftAndNotify(int $id, ?string $provider = null, ?string $model = null, bool $rewrite = false): void
     {
-        $r = DB::table('palm_readings')->find($id);
-        if (! $r || ! in_array($r->status, ['submitted', 'in_review'], true) || $r->ai_drafted_at) {
-            return;
-        }
         try {
-            $this->draft($r);
-            app(StaffAlerts::class)->send('reports.fulfil', 'AI palm draft ready to review', "The AI has written the draft of palm reading {$r->ref}. Please check, edit and approve it.", route('admin.palm.show', $r->ref));
-        } catch (Throwable $e) {
-            report($e);
-            DB::table('palm_readings')->where('id', $r->id)->update(['ai_error' => mb_substr($e->getMessage(), 0, 250)]);
+            $r = DB::table('palm_readings')->find($id);
+            if (! $r || ! in_array($r->status, ['submitted', 'in_review'], true) || ($r->ai_drafted_at && ! $rewrite)) {
+                return;
+            }
+            try {
+                $this->draft($r, $provider, $model);
+                app(StaffAlerts::class)->send('reports.fulfil', 'AI palm draft ready to review', "The AI has written the draft of palm reading {$r->ref}. ".$this->lastAttempts().' Please check, edit and approve it.', route('admin.palm.show', $r->ref));
+            } catch (Throwable $e) {
+                report($e);
+                DB::table('palm_readings')->where('id', $r->id)->update(['ai_error' => mb_substr($e->getMessage(), 0, 250)]);
+            }
+        } finally {
+            Cache::forget(self::busyKey($id));
         }
     }
 }

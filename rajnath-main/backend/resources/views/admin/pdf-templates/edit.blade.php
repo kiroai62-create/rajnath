@@ -17,7 +17,7 @@
             <x-field name="watermark" label="Faint watermark across the page (optional)" :value="$t['watermark']" maxlength="40" placeholder="Acharya Dr. Rajnath Jha" />
             <fieldset class="space-y-1">
                 <legend class="field-label">Include</legend>
-                @foreach (['show_birth' => 'Birth details section', 'show_charts' => 'Kundli charts (D1, D9, Lal Kitab)', 'show_contact' => 'Phone, email and address at the bottom'] as $k => $l)
+                @foreach (['show_birth' => 'Birth details section', 'show_charts' => 'Kundli charts (D1, D9, Lal Kitab)', 'show_contact' => 'Phone, email and address at the bottom', 'show_cta' => '“Your next step” buttons: book a consultation, WhatsApp, all services, get the app (the website and app name are always printed)'] as $k => $l)
                     <label class="flex min-h-9 items-center gap-2 text-sm"><input type="hidden" name="{{ $k }}" value="0"><input type="checkbox" name="{{ $k }}" value="1" @checked($t[$k]) class="size-4 accent-ink-900"> {{ $l }}</label>
                 @endforeach
             </fieldset>

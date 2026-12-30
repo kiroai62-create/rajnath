@@ -64,6 +64,7 @@ class AppController extends Controller
             'maintenance_on' => ['nullable', 'boolean'], 'maintenance_text' => ['nullable', 'string', 'max:300'],
             'min_version' => $version, 'latest_version' => $version,
             'update_url' => ['nullable', 'url:https', 'max:255'], 'update_text' => ['nullable', 'string', 'max:200'],
+            'store_name' => ['nullable', 'string', 'max:60'],
         ], [
             'announce_link.regex' => 'Start the link with https://, / (a page on the website) or app: (a screen in the app, e.g. app:store).',
             'min_version.regex' => 'Write the version like 1.11.0', 'latest_version.regex' => 'Write the version like 1.11.0',
@@ -75,6 +76,7 @@ class AppController extends Controller
             'app.home_hidden' => array_values(array_diff($sections, $d['sections'] ?? [])), 'app.home_order' => $order,
             'app.features_off' => array_values(array_diff($features, $d['features'] ?? [])),
             'app.support_whatsapp' => $d['support_whatsapp'] ?? null, 'app.support_phone' => $d['support_phone'] ?? null,
+            'app.store_name' => isset($d['store_name']) ? strip_tags(trim($d['store_name'])) : null,
         ];
         if ($request->user()->can('settings.manage')) {
             $values += [

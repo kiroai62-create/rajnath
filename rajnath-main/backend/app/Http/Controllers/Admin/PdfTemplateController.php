@@ -63,7 +63,7 @@ class PdfTemplateController extends Controller
             'accent' => ['required', 'regex:/^#[0-9a-fA-F]{6}$/'], 'intro' => ['nullable', 'string', 'max:1000'],
             'closing' => ['nullable', 'string', 'max:1000'], 'disclaimer' => ['nullable', 'string', 'max:1000'],
             'watermark' => ['nullable', 'string', 'max:40'], 'paper' => ['required', Rule::in(['A4', 'Letter'])],
-            'show_charts' => ['nullable', 'boolean'], 'show_contact' => ['nullable', 'boolean'], 'show_birth' => ['nullable', 'boolean'],
+            'show_charts' => ['nullable', 'boolean'], 'show_contact' => ['nullable', 'boolean'], 'show_birth' => ['nullable', 'boolean'], 'show_cta' => ['nullable', 'boolean'],
             'hide_sections' => ['nullable', 'array'], 'hide_sections.*' => ['string', 'max:120'],
         ]);
         $values = [
@@ -71,7 +71,7 @@ class PdfTemplateController extends Controller
             'intro' => trim((string) ($d['intro'] ?? '')), 'closing' => trim((string) ($d['closing'] ?? '')), 'disclaimer' => trim((string) ($d['disclaimer'] ?? '')),
             'watermark' => trim((string) ($d['watermark'] ?? '')), 'paper' => $d['paper'],
             'show_charts' => (bool) ($d['show_charts'] ?? false), 'show_contact' => (bool) ($d['show_contact'] ?? false), 'show_birth' => (bool) ($d['show_birth'] ?? false),
-            'hide_sections' => array_values($d['hide_sections'] ?? []),
+            'show_cta' => (bool) ($d['show_cta'] ?? false), 'hide_sections' => array_values($d['hide_sections'] ?? []),
         ];
         $this->pdf->save($slug, $values);
 

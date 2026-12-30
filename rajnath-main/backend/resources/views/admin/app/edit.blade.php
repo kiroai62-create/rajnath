@@ -25,6 +25,7 @@
             <div class="grid gap-4 sm:grid-cols-2">
                 <x-field name="support_whatsapp" label="WhatsApp for app users (optional)" :value="$app->get('support_whatsapp')" placeholder="+91 98350 00000" hint="Blank = the number in Settings." />
                 <x-field name="support_phone" label="Phone for app users (optional)" :value="$app->get('support_phone')" placeholder="+91 98350 00000" />
+                <x-field name="store_name" label="App name (printed on every PDF)" :value="$app->get('store_name')" maxlength="60" :placeholder="$site('brand.name').' app'" hint="As it appears on Google Play. Blank = your brand name + “app”." />
             </div>
         </section>
 
@@ -53,7 +54,7 @@
                     <x-field name="min_version" label="Minimum version" :value="$app->get('min_version')" :placeholder="$app->minVersion()" />
                     <x-field name="latest_version" label="Latest version" :value="$app->get('latest_version')" placeholder="1.11.0" />
                 </div>
-                <x-field name="update_url" label="Update link" :value="$app->get('update_url')" placeholder="https://play.google.com/store/apps/details?id=com.astrorajnathjha.app" />
+                <x-field name="update_url" label="Update link (also the app link printed on every PDF)" :value="$app->get('update_url')" placeholder="https://play.google.com/store/apps/details?id=com.astrorajnathjha.app" />
                 <x-field name="update_text" label="Update message" :value="$app->get('update_text')" maxlength="200" />
             </fieldset>
         </section>

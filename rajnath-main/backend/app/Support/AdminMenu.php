@@ -13,27 +13,30 @@ class AdminMenu
             ['My account', 'admin.account.show', null, 'user'],
             ['User manual', 'admin.manual', null, 'help'],
         ],
-        'Analytics' => [
-            ['Website visitors', 'admin.analytics.website', 'analytics.view', 'chart'],
-            ['Free tools & Kundli', 'admin.analytics.tools', 'analytics.view', 'spark'],
-            ['App usage', 'admin.analytics.app', 'analytics.view', 'devices'],
+        // Everything a customer is waiting for, in the order the team works through it.
+        'Daily work' => [
+            ['Enquiries', 'admin.enquiries.index', 'bookings.view', 'inbox'],
+            ['Bookings & hours', 'admin.ops.bookings', 'bookings.view', 'calendar'],
+            ['Reports to write', 'admin.ops.reports', 'reports.fulfil', 'doc'],
+            ['Palmistry', 'admin.palm.index', 'reports.fulfil', 'hand'],
+            ['Puja requests', 'admin.puja-requests.index', 'bookings.view', 'flame'],
+            ['Gem orders', 'admin.store.orders', 'puja.fulfil', 'truck'],
+            ['WhatsApp inbox', 'admin.whatsapp.inbox', 'whatsapp.inbox', 'chat'],
+            ['Support', 'admin.ops.tickets', 'support.view', 'chat'],
         ],
         'Customers' => [
-            ['Enquiries', 'admin.enquiries.index', 'bookings.view', 'inbox'],
-            ['Puja requests', 'admin.puja-requests.index', 'bookings.view', 'flame'],
-            ['Bookings & hours', 'admin.ops.bookings', 'bookings.view', 'calendar'],
-            ['Support', 'admin.ops.tickets', 'support.view', 'chat'],
-            ['WhatsApp inbox', 'admin.whatsapp.inbox', 'whatsapp.inbox', 'chat'],
             ['Customers', 'admin.customers.index', 'customers.view', 'users'],
             ['Reviews', 'admin.reviews.index', 'content.review', 'star'],
             ['Privacy requests', 'admin.privacy.index', 'privacy.handle', 'shield'],
-        ],
-        'Fulfilment' => [
             ['Old puja bookings', 'admin.ops.pujas', 'puja.fulfil', 'flame'],
             ['Priests & temples', 'admin.ops.suppliers', 'suppliers.manage', 'temple'],
-            ['Reports to write', 'admin.ops.reports', 'reports.fulfil', 'doc'],
-            ['Palmistry', 'admin.palm.index', 'reports.fulfil', 'hand'],
-            ['Gem orders', 'admin.store.orders', 'puja.fulfil', 'truck'],
+        ],
+        'AI & automation' => [
+            ['AI control centre', 'admin.assistant.edit', 'assistant.knowledge', 'spark'],
+            ['WhatsApp automation', 'admin.whatsapp.edit', 'providers.manage', 'chat'],
+            ['Rashifal', 'admin.rashifal.live', 'content.author', 'sun'],
+            ['Languages & translation', 'admin.languages.index', 'content.publish', 'globe'],
+            ['Send notifications', 'admin.broadcast.index', 'content.publish', 'bell'],
         ],
         'Catalogue & store' => [
             ['Catalogue', 'admin.catalogue.index', 'catalogue.view', 'grid'],
@@ -42,38 +45,38 @@ class AdminMenu
         ],
         'Website' => [
             ['Website & home page', 'admin.website.edit', 'content.publish', 'layout'],
-            ['Languages', 'admin.languages.index', 'content.publish', 'globe'],
             ['Mobile app', 'admin.app.edit', 'content.publish', 'devices'],
-            ['Send notifications', 'admin.broadcast.index', 'content.publish', 'bell'],
             ['About & awards', 'admin.profile.edit', 'content.author', 'award'],
             ['Gallery', 'admin.gallery.index', 'media.manage', 'image'],
             ['Articles', 'admin.blog.index', 'content.author', 'pen'],
-            ['Rashifal', 'admin.rashifal.live', 'content.author', 'sun'],
             ['PDF templates', 'admin.pdf-templates.index', 'content.publish', 'doc'],
             ['FAQs', 'admin.faqs.index', 'content.author', 'help'],
             ['Legal pages', 'admin.legal.index', 'legal.manage', 'scale'],
+        ],
+        'Analytics' => [
+            ['Website visitors', 'admin.analytics.website', 'analytics.view', 'chart'],
+            ['Free tools & Kundli', 'admin.analytics.tools', 'analytics.view', 'spark'],
+            ['App usage', 'admin.analytics.app', 'analytics.view', 'devices'],
+        ],
+        'Money' => [
+            ['Finance', 'admin.finance.index', 'finance.view', 'rupee'],
+            ['Payments setup', 'admin.payments.settings', 'providers.manage', 'card'],
         ],
         'Astrologers & team' => [
             ['Team', 'admin.team.index', 'team.view', 'users'],
             ['Practitioners', 'admin.practitioners.index', 'practitioners.view', 'user-star'],
             ['Astrologer applications', 'admin.applications.index', 'practitioners.view', 'doc'],
         ],
-        'Money' => [
-            ['Finance', 'admin.finance.index', 'finance.view', 'rupee'],
-            ['Payments setup', 'admin.payments.settings', 'providers.manage', 'card'],
-        ],
-        'Settings' => [
-            ['Settings', 'admin.settings.edit', 'settings.view', 'cog'],
-            ['Google & ads', 'admin.google.edit', 'settings.view', 'chart'],
+        'Settings & connections' => [
+            ['Business settings', 'admin.settings.edit', 'settings.view', 'cog'],
             ['Email & SMS', 'admin.providers.edit', 'providers.manage', 'mail'],
             ['Push notifications', 'admin.push.edit', 'providers.manage', 'bell'],
             ['Calling (in-app, Zoom, Meet)', 'admin.calling.edit', 'providers.manage', 'phone'],
-            ['AI assistant', 'admin.assistant.edit', 'assistant.knowledge', 'spark'],
-            ['WhatsApp automation', 'admin.whatsapp.edit', 'providers.manage', 'chat'],
+            ['Google & ads', 'admin.google.edit', 'settings.view', 'chart'],
         ],
         'System' => [
-            ['Audit log', 'admin.audit.index', 'audit.view', 'list'],
             ['Operational health', 'admin.health', 'health.view', 'pulse'],
+            ['Audit log', 'admin.audit.index', 'audit.view', 'list'],
         ],
     ];
 

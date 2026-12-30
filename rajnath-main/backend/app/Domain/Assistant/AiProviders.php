@@ -26,24 +26,29 @@ use Throwable;
  *
  * Keys are stored encrypted in settings. Model names change often, so they are editable in
  * Admin › AI assistant (defaults below were checked in December 2026).
+ *
+ * Choosing the AI: staff can pick any provider with a key and a model for one piece of work (prefer()), and the
+ * owner can give each job its own provider and model (JOBS, "ai.route.{job}"). The chosen one is always tried first;
+ * if it fails, hits a limit or returns an unusable answer, the rotation order takes over automatically. Work with
+ * photos (palmistry) only goes to models that read images ("vision" below, or the owner's "Model for photos").
  */
 class AiProviders
 {
     public const PROVIDERS = [
-        'groq' => ['label' => 'Groq', 'base' => 'https://api.groq.com/openai/v1', 'model' => 'openai/gpt-oss-120b', 'free' => true, 'keys' => 'console.groq.com › API Keys (free, no card)'],
-        'gemini' => ['label' => 'Google Gemini', 'base' => 'https://generativelanguage.googleapis.com/v1beta/openai', 'model' => 'gemini-3.8-flash', 'free' => true, 'keys' => 'aistudio.google.com › Get API key (free tier)'],
-        'zhipu' => ['label' => 'Z.ai GLM (Zhipu)', 'base' => 'https://api.z.ai/api/paas/v4', 'model' => 'glm-4.7-flash', 'free' => true, 'keys' => 'z.ai › API Keys. GLM-4.7-Flash and GLM-4.5-Flash are free; GLM-5.x models are paid (or free on OpenRouter)'],
-        'openrouter' => ['label' => 'OpenRouter (free models)', 'base' => 'https://openrouter.ai/api/v1', 'model' => 'openrouter/free', 'free' => true, 'keys' => 'openrouter.ai › Keys. "openrouter/free" picks any free model; or enter one, e.g. a GLM or MiniMax model id ending in :free'],
-        'minimax' => ['label' => 'MiniMax', 'base' => 'https://api.minimax.io/v1', 'model' => 'MiniMax-M3', 'free' => true, 'keys' => 'platform.minimax.io › API Keys (free credits for new accounts)'],
-        'mistral' => ['label' => 'Mistral', 'base' => 'https://api.mistral.ai/v1', 'model' => 'mistral-small-latest', 'free' => true, 'keys' => 'console.mistral.ai › API Keys (free "Experiment" plan)'],
-        'nvidia' => ['label' => 'NVIDIA NIM', 'base' => 'https://integrate.api.nvidia.com/v1', 'model' => 'meta/llama-3.3-70b-instruct', 'free' => true, 'keys' => 'build.nvidia.com › Get API key (free developer access)'],
-        'github' => ['label' => 'GitHub Models', 'base' => 'https://models.github.ai/inference', 'model' => 'openai/gpt-4.1-mini', 'free' => true, 'keys' => 'github.com › Settings › Developer settings › Fine-grained token with "Models" read permission (free, rate limited)'],
-        'cloudflare' => ['label' => 'Cloudflare Workers AI', 'base' => 'https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1', 'model' => '@cf/openai/gpt-oss-120b', 'free' => true, 'keys' => 'dash.cloudflare.com › AI › Workers AI › Use REST API (token with Workers AI permission) + Account ID (free daily allowance)'],
-        'sambanova' => ['label' => 'SambaNova', 'base' => 'https://api.sambanova.ai/v1', 'model' => 'Meta-Llama-3.3-70B-Instruct', 'free' => true, 'keys' => 'cloud.sambanova.ai › API Keys'],
-        'huggingface' => ['label' => 'Hugging Face', 'base' => 'https://router.huggingface.co/v1', 'model' => 'openai/gpt-oss-120b', 'free' => true, 'keys' => 'huggingface.co › Settings › Access Tokens (token with "Inference Providers" permission)'],
-        'cohere' => ['label' => 'Cohere', 'base' => 'https://api.cohere.ai/compatibility/v1', 'model' => 'command-a-03-2025', 'free' => true, 'keys' => 'dashboard.cohere.com › API Keys (free trial key)'],
-        'cerebras' => ['label' => 'Cerebras', 'base' => 'https://api.cerebras.ai/v1', 'model' => 'gpt-oss-120b', 'free' => false, 'keys' => 'cloud.cerebras.ai › API Keys (trial credit, then paid)'],
-        'openai' => ['label' => 'OpenAI', 'base' => 'https://api.openai.com/v1', 'model' => '', 'free' => false, 'keys' => 'platform.openai.com › API keys (paid). Enter a current model id from platform.openai.com/docs/models'],
+        'groq' => ['label' => 'Groq', 'base' => 'https://api.groq.com/openai/v1', 'model' => 'openai/gpt-oss-120b', 'free' => true, 'keys' => 'console.groq.com › API Keys (free, no card)', 'vision' => 'meta-llama/llama-4-scout-17b-16e-instruct'],
+        'gemini' => ['label' => 'Google Gemini', 'base' => 'https://generativelanguage.googleapis.com/v1beta/openai', 'model' => 'gemini-3.8-flash', 'free' => true, 'keys' => 'aistudio.google.com › Get API key (free tier)', 'vision' => ''],
+        'zhipu' => ['label' => 'Z.ai GLM (Zhipu)', 'base' => 'https://api.z.ai/api/paas/v4', 'model' => 'glm-4.7-flash', 'free' => true, 'keys' => 'z.ai › API Keys. GLM-4.7-Flash and GLM-4.5-Flash are free; GLM-5.x models are paid (or free on OpenRouter)', 'vision' => 'glm-4.6v-flash'],
+        'openrouter' => ['label' => 'OpenRouter (free models)', 'base' => 'https://openrouter.ai/api/v1', 'model' => 'openrouter/free', 'free' => true, 'keys' => 'openrouter.ai › Keys. "openrouter/free" picks any free model; or enter one, e.g. a GLM or MiniMax model id ending in :free', 'vision' => 'google/gemma-3-27b-it:free'],
+        'minimax' => ['label' => 'MiniMax', 'base' => 'https://api.minimax.io/v1', 'model' => 'MiniMax-M3', 'free' => true, 'keys' => 'platform.minimax.io › API Keys (free credits for new accounts)', 'vision' => ''],
+        'mistral' => ['label' => 'Mistral', 'base' => 'https://api.mistral.ai/v1', 'model' => 'mistral-small-latest', 'free' => true, 'keys' => 'console.mistral.ai › API Keys (free "Experiment" plan)', 'vision' => 'mistral-small-latest'],
+        'nvidia' => ['label' => 'NVIDIA NIM', 'base' => 'https://integrate.api.nvidia.com/v1', 'model' => 'meta/llama-3.3-70b-instruct', 'free' => true, 'keys' => 'build.nvidia.com › Get API key (free developer access)', 'vision' => 'meta/llama-4-maverick-17b-128e-instruct'],
+        'github' => ['label' => 'GitHub Models', 'base' => 'https://models.github.ai/inference', 'model' => 'openai/gpt-4.1-mini', 'free' => true, 'keys' => 'github.com › Settings › Developer settings › Fine-grained token with "Models" read permission (free, rate limited)', 'vision' => 'openai/gpt-4.1-mini'],
+        'cloudflare' => ['label' => 'Cloudflare Workers AI', 'base' => 'https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1', 'model' => '@cf/openai/gpt-oss-120b', 'free' => true, 'keys' => 'dash.cloudflare.com › AI › Workers AI › Use REST API (token with Workers AI permission) + Account ID (free daily allowance)', 'vision' => '@cf/meta/llama-4-scout-17b-16e-instruct'],
+        'sambanova' => ['label' => 'SambaNova', 'base' => 'https://api.sambanova.ai/v1', 'model' => 'Meta-Llama-3.3-70B-Instruct', 'free' => true, 'keys' => 'cloud.sambanova.ai › API Keys', 'vision' => 'Llama-4-Maverick-17B-128E-Instruct'],
+        'huggingface' => ['label' => 'Hugging Face', 'base' => 'https://router.huggingface.co/v1', 'model' => 'openai/gpt-oss-120b', 'free' => true, 'keys' => 'huggingface.co › Settings › Access Tokens (token with "Inference Providers" permission)', 'vision' => 'meta-llama/Llama-4-Scout-17B-16E-Instruct'],
+        'cohere' => ['label' => 'Cohere', 'base' => 'https://api.cohere.ai/compatibility/v1', 'model' => 'command-a-03-2025', 'free' => true, 'keys' => 'dashboard.cohere.com › API Keys (free trial key)', 'vision' => 'command-a-vision-07-2025'],
+        'cerebras' => ['label' => 'Cerebras', 'base' => 'https://api.cerebras.ai/v1', 'model' => 'gpt-oss-120b', 'free' => false, 'keys' => 'cloud.cerebras.ai › API Keys (trial credit, then paid)', 'vision' => ''],
+        'openai' => ['label' => 'OpenAI', 'base' => 'https://api.openai.com/v1', 'model' => '', 'free' => false, 'keys' => 'platform.openai.com › API keys (paid). Enter a current model id from platform.openai.com/docs/models', 'vision' => ''],
     ];
 
     /** Fallback order used until the owner saves one. Free providers first. */
@@ -55,13 +60,18 @@ class AiProviders
     /** Longest cool-down for a key that hit its limit (daily quotas reset at most a day later). */
     private const MAX_COOLDOWN_SECONDS = 6 * 3600;
 
-    /** What the calls are for (usage log): chat, report, whatsapp, rashifal, translate, general… */
+    /** What the calls are for (usage log and the owner's choice per job): chat, report, palm, whatsapp, rashifal, translate, general… */
     private string $purpose = 'general';
+
+    /** Provider chosen by the caller for these calls (staff pick on a page). Null = the job's choice, then the order. */
+    private ?string $explicit = null;
+
+    /** Model chosen by the caller for the explicit provider (null = the provider's model). */
+    private ?string $explicitModel = null;
 
     public function __construct(private SettingsRepository $settings) {}
 
-    /** Same providers, with the purpose shown in the usage log. */
-    /** Jobs the owner can give their own AI (Admin › AI assistant › "Which AI for which job"). */
+    /** Jobs the owner can give their own AI (Admin › AI › "Which AI for which job"). */
     public const JOBS = [
         'report' => 'Reports (Kundli, Varshphal and all written reports)',
         'palm' => 'Palmistry readings from photos (needs a model that reads images)',
@@ -73,61 +83,84 @@ class AiProviders
         'general' => 'Admin writing help, product and gallery text',
     ];
 
-    /** Provider tried first (null = the normal order) and an optional model for it. */
-    private ?string $preferred = null;
+    /** Model ids accepted from the admin and from staff picks. */
+    public const MODEL_PATTERN = '/^[A-Za-z0-9@\/._:\-]{1,100}$/';
 
-    private ?string $preferredModel = null;
-
-    /** True once a provider was chosen for these calls (by the job's setting or by prefer()). */
-    private bool $routed = false;
-
-    /** Applies the owner's choice for the current job once (callers that never set a purpose use "general"). */
-    private function route(): void
-    {
-        if (! $this->routed) {
-            $this->routed = true;
-            $p = (string) $this->settings->get('ai.route.'.$this->purpose);
-            $this->preferred = $p !== '' && isset($this->providers()[$p]) ? $p : null;
-            $this->preferredModel = $this->preferred ? (((string) $this->settings->get('ai.route.'.$this->purpose.'.model')) ?: null) : null;
-        }
-    }
-
+    /** Same providers, for one job. A provider chosen with prefer() stays chosen. */
     public function withPurpose(string $purpose): static
     {
         $c = clone $this;
         $c->purpose = preg_replace('/[^a-z_]/', '', strtolower($purpose)) ?: 'general';
-        if (! $this->routed || $this->preferred === null) {
-            $c->routed = false;   // the owner's choice for this job, unless the caller already chose one
-        }
 
         return $c;
     }
 
     /**
-     * Use this provider first (and optionally this model on it). The others stay as automatic fallbacks, so a
-     * limit or an outage never stops the work. Null or an unknown provider = the normal order.
+     * Use this provider first (and optionally this model on it). Every other provider stays an automatic
+     * fallback, so a limit or an outage never stops the work. The provider only needs a key and a model: it does
+     * not have to be ticked for the automatic rotation. Null or an unknown provider = the job's choice, then the order.
      */
     public function prefer(?string $provider, ?string $model = null): static
     {
         $c = clone $this;
-        $c->preferred = $provider !== null && $provider !== '' && isset($this->providers()[$provider]) ? $provider : null;
-        $c->preferredModel = $c->preferred && $model !== null && preg_match('/^[A-Za-z0-9@\/._:\-]{1,100}$/', $model) ? $model : null;
-        $c->routed = $c->preferred !== null;   // an explicit choice wins; "automatic" still follows the job setting
+        $c->explicit = $provider !== null && $provider !== '' && isset($this->providers()[$provider]) ? $provider : null;
+        $c->explicitModel = $c->explicit && $model !== null && preg_match(self::MODEL_PATTERN, trim($model)) ? trim($model) : null;
 
         return $c;
     }
 
-    public function preferred(): ?string
+    public function purpose(): string
     {
-        $this->route();
-
-        return $this->preferred;
+        return $this->purpose;
     }
 
-    /** @return array<string, string> enabled and complete providers, id => label (for "use this AI" menus) */
-    public function choices(): array
+    /** Provider tried first for these calls: the staff pick, else the owner's choice for the job, else null (the order). */
+    public function preferred(): ?string
     {
-        return collect($this->enabledOrder())->mapWithKeys(fn ($p) => [$p => $this->label($p).' · '.$this->model($p)])->all();
+        if ($this->explicit !== null) {
+            return $this->explicit;
+        }
+        $p = (string) $this->settings->get('ai.route.'.$this->purpose);
+
+        return $p !== '' && isset($this->providers()[$p]) ? $p : null;
+    }
+
+    /** Model for the preferred provider (staff pick, else the job's model box), or null for the provider's own model. */
+    public function preferredModel(): ?string
+    {
+        if ($this->explicit !== null) {
+            return $this->explicitModel;
+        }
+        if ($this->preferred() === null) {
+            return null;
+        }
+        $m = trim((string) $this->settings->get('ai.route.'.$this->purpose.'.model'));
+
+        return $m !== '' && preg_match(self::MODEL_PATTERN, $m) ? $m : null;
+    }
+
+    /**
+     * Providers staff may pick on a page ("Write with AI using…"): every provider with a key and a model, in the owner's
+     * order, whether or not it is ticked for the automatic rotation.
+     *
+     * @return array<string, string> id => "Label · model"
+     */
+    public function choices(bool $images = false): array
+    {
+        $order = array_values(array_unique([...array_filter(explode(',', (string) $this->settings->get('ai.order', self::DEFAULT_ORDER))), ...array_keys($this->providers())]));
+        $out = [];
+        foreach ($order as $p) {
+            if (! isset($this->providers()[$p]) || ! $this->configured($p)) {
+                continue;
+            }
+            $model = $images ? $this->visionModel($p) : $this->baseModel($p);
+            if ($images && $model === '') {
+                continue;
+            }
+            $out[$p] = $this->label($p).' · '.$model.($this->settings->get("ai.$p.enabled") ? '' : ' (not in automatic rotation)');
+        }
+
+        return $out;
     }
 
     /**
@@ -180,14 +213,64 @@ class AiProviders
         return $limit > 0 && AiUsage::tokensToday($p) >= $limit;
     }
 
+    /** Model used for $p in these calls: the chosen model when $p is the preferred provider, else the provider's model. */
     public function model(string $p): string
     {
-        $this->route();
-        if ($p === $this->preferred && $this->preferredModel) {
-            return $this->preferredModel;
+        if ($p === $this->preferred() && ($m = $this->preferredModel()) !== null) {
+            return $m;
         }
 
-        return (string) ($this->settings->get("ai.$p.model") ?: ($this->providers()[$p]['model'] ?? ''));
+        return $this->baseModel($p);
+    }
+
+    /** The provider's own model (Admin › AI › provider card), or the built-in default. */
+    public function baseModel(string $p): string
+    {
+        return trim((string) ($this->settings->get("ai.$p.model") ?: ($this->providers()[$p]['model'] ?? '')));
+    }
+
+    /**
+     * Whether a model id is one that reads images (photos of palms). Model names follow the vendors' naming, so this
+     * is a list of known multimodal families; the owner can set a "Model for photos" per provider for anything else.
+     */
+    public static function readsImages(string $model): bool
+    {
+        return (bool) preg_match('#(gemini|gemma-3|gpt-4o|gpt-4\.1|gpt-[5-9]|(^|/)o[34](-|$)|llama-4|llama-3\.2-(11|90)b-vision|vision|pixtral|mistral-(small|medium)|qwen[\d.]*-?vl|qvq|glm-[\d.]+v|claude|internvl|llava|phi-4-multimodal|minimax-vl|kimi-vl|nemotron[\w.-]*vl|-vl\b)#i', $model);
+    }
+
+    /**
+     * Model of $p used for photos: the owner's "Model for photos", else the chosen/normal model when it reads images,
+     * else the provider's known vision model. Empty = this provider cannot read the photos and is skipped for them.
+     */
+    public function visionModel(string $p): string
+    {
+        if ($p === $this->preferred() && ($m = $this->preferredModel()) !== null) {
+            return $m;   // picked on purpose by staff or the owner: trusted
+        }
+        $own = trim((string) $this->settings->get("ai.$p.vision_model"));
+        if ($own !== '') {
+            return $own;
+        }
+        $model = $this->baseModel($p);
+        if ($model !== '' && self::readsImages($model)) {
+            return $model;
+        }
+
+        return (string) ($this->providers()[$p]['vision'] ?? '');
+    }
+
+    /** @param  list<array<string, mixed>>  $messages */
+    public static function hasImages(array $messages): bool
+    {
+        foreach ($messages as $m) {
+            foreach (is_array($m['content'] ?? null) ? $m['content'] : [] as $part) {
+                if (is_array($part) && ($part['type'] ?? '') === 'image_url') {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -217,22 +300,29 @@ class AiProviders
     }
 
     /**
-     * Providers to try, in order. Providers whose every key is cooling down after a limit move to
-     * the end, so the next free provider answers first but nothing is ever dropped completely.
+     * Providers to try, in order: the provider chosen for these calls first (staff pick or the job's choice; it only
+     * needs a key and a model), then the automatic rotation. Providers whose every key is cooling down after a limit
+     * move to the end (the chosen one too, until it is ready again), so the next free provider answers first but
+     * nothing is ever dropped completely. A provider over its daily token budget rests until midnight (India time),
+     * even when it was chosen.
      */
     public function order(): array
     {
-        $this->route();
         $all = array_values(array_filter($this->enabledOrder(), fn ($p) => ! $this->overDailyLimit($p)));
         $ready = array_values(array_filter($all, fn ($p) => $this->readyKeys($p) !== []));
-        $first = $this->preferred && in_array($this->preferred, $all, true) ? [$this->preferred] : [];
+        $pref = $this->preferred();
+        $usable = $pref !== null && $this->configured($pref) && ! $this->overDailyLimit($pref);
+        // The chosen AI goes first while it has a key that is not resting; a resting one waits behind the ready ones.
+        $first = $usable && $this->readyKeys($pref) !== [] ? [$pref] : [];
+        $last = $usable ? [$pref] : [];
 
-        return array_values(array_unique(array_merge($first, $ready, $all)));
+        return array_values(array_unique(array_merge($first, $ready, $all, $last)));
     }
 
+    /** AI is switched on and at least one provider can answer these calls. */
     public function available(): bool
     {
-        return (bool) $this->settings->get('ai.enabled') && $this->enabledOrder() !== [];
+        return (bool) $this->settings->get('ai.enabled') && $this->order() !== [];
     }
 
     private static function cooldownKey(string $p, string $key): string
@@ -433,9 +523,9 @@ class AiProviders
      * @param  list<array<string, mixed>>  $messages
      * @return array<string, mixed>
      */
-    public function body(string $p, array $messages, int $maxTokens): array
+    public function body(string $p, array $messages, int $maxTokens, ?string $model = null): array
     {
-        $model = $this->model($p);
+        $model ??= $this->model($p);
         $reasoning = self::isReasoningModel($model);
         $body = ['model' => $model, 'messages' => $messages];
         if ($p === 'openai') {
@@ -485,14 +575,15 @@ class AiProviders
      * If a reasoning model spends the whole token limit thinking (empty answer, finish_reason
      * "length"), the call is retried once with a larger limit.
      *
-     * @param  list<array{role: string, content: string}>  $messages
+     * @param  list<array{role: string, content: mixed}>  $messages
+     * @param  string|null  $model  model to use instead of the provider's (e.g. its model for photos)
      */
-    public function call(string $p, array $messages, int $maxTokens = 700, ?int $timeout = null): array
+    public function call(string $p, array $messages, int $maxTokens = 700, ?int $timeout = null, ?string $model = null): array
     {
         $t0 = hrtime(true);
         $limit = $maxTokens;
         for ($attempt = 0; $attempt < 2; $attempt++) {
-            $res = $this->sendRotating($p, $this->body($p, $messages, $limit), $timeout ?? ($limit > 1000 ? 120 : 30));
+            $res = $this->sendRotating($p, $this->body($p, $messages, $limit, $model), $timeout ?? ($limit > 6000 ? 180 : ($limit > 1000 ? 120 : 30)));
             $text = self::cleanText((string) $res->json('choices.0.message.content'));
             if ($text !== '') {
                 return [$text, $res->json('usage.prompt_tokens'), $res->json('usage.completion_tokens'), (int) ((hrtime(true) - $t0) / 1e6)];
@@ -508,24 +599,69 @@ class AiProviders
     }
 
     /**
-     * Tries providers in order. Returns [provider, model, text, tokens_in, tokens_out, latency_ms].
+     * Tries providers in order until one gives a usable answer. Returns
+     * [provider, model, text, tokens_in, tokens_out, latency_ms, attempts].
      *
-     * @param  list<array{role: string, content: string}>  $messages
+     *  - Messages with photos only go to providers with a model that reads images (see visionModel()); the others
+     *    are skipped instead of failing or guessing.
+     *  - $accept (optional) checks the answer, e.g. "is it the JSON we asked for?". An unusable answer counts as a
+     *    failure and the next provider writes it, so one weak model never ruins a report.
+     *  - attempts lists every provider tried, with what happened, so staff can see who wrote it and why others did not.
+     *
+     * @param  list<array{role: string, content: mixed}>  $messages
+     * @param  (callable(string): bool)|null  $accept
+     * @return array{0: string, 1: string, 2: string, 3: ?int, 4: ?int, 5: int, 6: list<array{provider: string, model: string, ok: bool, error: ?string}>}
+     *
+     * @throws RuntimeException when no provider gave a usable answer
      */
-    public function complete(array $messages, int $maxTokens = 700): array
+    public function complete(array $messages, int $maxTokens = 700, ?callable $accept = null): array
     {
-        $errors = [];
-        foreach ($this->order() as $p) {
-            try {
-                [$text, $in, $out, $ms] = $this->call($p, $messages, $maxTokens);
+        $images = self::hasImages($messages);
+        $attempts = [];
+        $order = $this->order();
+        foreach ($order as $p) {
+            $model = $images ? $this->visionModel($p) : $this->model($p);
+            if ($model === '') {
+                $attempts[] = ['provider' => $p, 'model' => '', 'ok' => false, 'error' => 'no model that reads photos (set "Model for photos")'];
 
-                return [$p, $this->model($p), $text, $in, $out, $ms];
+                continue;
+            }
+            try {
+                [$text, $in, $out, $ms] = $this->call($p, $messages, $maxTokens, null, $model);
+                if ($accept !== null && ! $accept($text)) {
+                    throw new RuntimeException($this->label($p).': the answer was not in the expected format');
+                }
+                $attempts[] = ['provider' => $p, 'model' => $model, 'ok' => true, 'error' => null];
+
+                return [$p, $model, $text, $in, $out, $ms, $attempts];
             } catch (Throwable $e) {
-                $errors[] = $e->getMessage();
+                $attempts[] = ['provider' => $p, 'model' => $model, 'ok' => false, 'error' => mb_substr($e->getMessage(), 0, 200)];
                 report($e);
             }
         }
-        throw new RuntimeException('No AI provider answered. '.implode(' | ', $errors));
+        if ($order === []) {
+            throw new RuntimeException('No AI provider is ready: add a key and a model in Admin › AI, tick the provider and switch AI on.');
+        }
+        $errors = array_map(fn ($a) => $a['error'] && str_starts_with($a['error'], $this->label($a['provider'])) ? $a['error'] : $this->label($a['provider']).': '.$a['error'], $attempts);
+
+        throw new RuntimeException(($images && collect($attempts)->every(fn ($a) => $a['model'] === '') ? 'No AI that reads photos is set up (Gemini, GPT-4o/4.1, Llama 4 or a vision model). ' : 'No AI provider answered. ').implode(' | ', $errors));
+    }
+
+    /**
+     * One line for staff: who wrote it, and which chosen/earlier providers failed first.
+     *
+     * @param  list<array{provider: string, model: string, ok: bool, error: ?string}>  $attempts
+     */
+    public function describeAttempts(array $attempts): string
+    {
+        $failed = array_values(array_filter($attempts, fn ($a) => ! $a['ok']));
+        $ok = collect($attempts)->firstWhere('ok', true);
+        $line = $ok ? 'Written by '.$this->label($ok['provider']).' ('.$ok['model'].')' : 'Not written';
+        if ($failed) {
+            $line .= '. Tried first: '.collect($failed)->map(fn ($a) => $this->label($a['provider']).' — '.mb_substr(preg_replace('/^'.preg_quote($this->label($a['provider']), '/').':\s*/', '', (string) $a['error']), 0, 90))->implode('; ');
+        }
+
+        return $line.'.';
     }
 
     /**
@@ -604,6 +740,110 @@ class AiProviders
             }
         }
         throw new RuntimeException('No AI provider answered. '.implode(' | ', $errors));
+    }
+
+    /**
+     * Model ids the provider offers to this key (GET {base}/models), for the model boxes in the admin. Cached for
+     * 10 minutes. Empty when the provider does not list models.
+     *
+     * @return list<string>
+     */
+    public function listModels(string $p): array
+    {
+        $keys = $this->keys($p);
+        if ($keys === [] || ! isset($this->providers()[$p])) {
+            return [];
+        }
+
+        return Cache::remember('ai.models.'.$p.'.'.substr(hash('sha256', $keys[0]), 0, 12), 600, function () use ($p, $keys) {
+            try {
+                $res = Http::withToken($keys[0])->acceptJson()->timeout(15)->connectTimeout(5)->get(substr($this->url($p), 0, -strlen('/chat/completions')).'/models');
+                if (! $res->successful()) {
+                    return [];
+                }
+                $rows = $res->json('data') ?? $res->json('models') ?? $res->json('result') ?? [];
+
+                return collect(is_array($rows) ? $rows : [])->map(fn ($m) => is_array($m) ? (string) ($m['id'] ?? $m['name'] ?? '') : (string) $m)
+                    ->map(fn ($id) => preg_replace('#^models/#', '', $id))->filter(fn ($id) => $id !== '' && preg_match(self::MODEL_PATTERN, $id))
+                    ->unique()->sort()->values()->take(400)->all();
+            } catch (Throwable $e) {
+                report($e);
+
+                return [];
+            }
+        });
+    }
+
+    /**
+     * Health check of every provider with a key, all at once (Admin › AI › "Test all"). Each one is asked for a
+     * one-word answer with its first ready key. Results are kept for a day for the admin page.
+     *
+     * @return array<string, array{ok: bool, ms: int, model: string, message: string, at: string}>
+     */
+    public function testAll(): array
+    {
+        $ids = array_values(array_filter(array_keys($this->providers()), fn ($p) => $this->configured($p)));
+        $prepared = [];
+        foreach ($ids as $p) {
+            try {
+                $prepared[$p] = ['url' => $this->url($p), 'key' => ($this->readyKeys($p) ?: $this->keys($p))[0],
+                    'body' => $this->body($p, [['role' => 'user', 'content' => 'Reply with the single word OK.']], 300)];
+            } catch (Throwable $e) {
+                $prepared[$p] = ['error' => $e->getMessage()];
+            }
+        }
+        $started = hrtime(true);
+        $responses = Http::pool(function ($pool) use ($prepared) {
+            $out = [];
+            foreach ($prepared as $p => $r) {
+                if (! isset($r['error'])) {
+                    $req = $pool->as($p)->withToken($r['key'])->acceptJson()->timeout(30)->connectTimeout(5);
+                    if ($p === 'openrouter') {
+                        $req = $req->withHeaders(['HTTP-Referer' => (string) config('app.url'), 'X-Title' => (string) config('app.name')]);
+                    }
+                    $out[] = $req->post($r['url'], $r['body']);
+                }
+            }
+
+            return $out;
+        });
+        $ms = (int) ((hrtime(true) - $started) / 1e6);
+        $results = [];
+        foreach ($prepared as $p => $r) {
+            $model = (string) ($r['body']['model'] ?? $this->model($p));
+            $res = $responses[$p] ?? null;
+            if (isset($r['error'])) {
+                $results[$p] = ['ok' => false, 'ms' => 0, 'model' => $model, 'message' => mb_substr($r['error'], 0, 200)];
+            } elseif (! $res instanceof Response) {
+                $results[$p] = ['ok' => false, 'ms' => $ms, 'model' => $model, 'message' => $res instanceof Throwable ? mb_substr($res->getMessage(), 0, 200) : 'No answer'];
+            } elseif ($res->successful() && self::cleanText((string) $res->json('choices.0.message.content')) !== '') {
+                $results[$p] = ['ok' => true, 'ms' => (int) (($res->handlerStats()['total_time'] ?? 0) * 1000) ?: $ms, 'model' => $model, 'message' => mb_substr(self::cleanText((string) $res->json('choices.0.message.content')), 0, 40)];
+            } else {
+                $results[$p] = ['ok' => false, 'ms' => (int) (($res->handlerStats()['total_time'] ?? 0) * 1000), 'model' => $model,
+                    'message' => $res->successful() ? 'Empty answer (reasoning model out of tokens?)' : 'HTTP '.$res->status().': '.mb_substr((string) ($res->json('error.message') ?? $res->json('message') ?? $res->body()), 0, 180)];
+                if (! $res->successful() && ($wait = self::limitSeconds($res)) !== null) {
+                    $this->coolDown($p, $r['key'], $wait);
+                }
+            }
+            AiUsage::record($p, $model, 'test', $results[$p]['ok'] ? 'ok' : 'error', $res instanceof Response ? (int) $res->json('usage.prompt_tokens') : null,
+                $res instanceof Response ? (int) $res->json('usage.completion_tokens') : null, $results[$p]['ms'], $results[$p]['ok'] ? null : $results[$p]['message']);
+            $results[$p]['at'] = now()->toIso8601String();
+        }
+        Cache::put('ai.test_results', $results + (array) Cache::get('ai.test_results', []), now()->addDay());
+
+        return $results;
+    }
+
+    /** @return array<string, array{ok: bool, ms: int, model: string, message: string, at: string}> last "Test" / "Test all" result per provider */
+    public static function lastTests(): array
+    {
+        return (array) Cache::get('ai.test_results', []);
+    }
+
+    /** Remembers one provider's test result for the admin page. */
+    public static function rememberTest(string $p, bool $ok, int $ms, string $model, string $message): void
+    {
+        Cache::put('ai.test_results', [$p => ['ok' => $ok, 'ms' => $ms, 'model' => $model, 'message' => mb_substr($message, 0, 200), 'at' => now()->toIso8601String()]] + self::lastTests(), now()->addDay());
     }
 
     /**

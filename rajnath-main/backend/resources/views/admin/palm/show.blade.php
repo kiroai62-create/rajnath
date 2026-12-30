@@ -19,7 +19,7 @@
         <form method="POST" action="{{ route('admin.palm.report', $r->ref) }}" class="card min-w-0 space-y-4 p-5">
             @csrf <h2 class="text-lg">Report</h2>
             @if ($r->ai_drafted_at ?? null)<p class="rounded-xl bg-gold-50 p-3 text-sm ring-1 ring-gold-200">AI draft written {{ \Illuminate\Support\Carbon::parse($r->ai_drafted_at)->diffForHumans() }} ({{ $r->ai_provider }}). Check it against the photos, correct or add anything, then press <strong>Approve &amp; send</strong>. The customer sees nothing before that.</p>
-            @elseif ($r->ai_error ?? null)<p class="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">AI draft failed: {{ $r->ai_error }}</p>@endif
+            @elseif ($r->ai_error ?? null)<p class="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">AI draft failed: {{ $r->ai_error }} — choose another AI below and try again, or write it by hand.</p>@endif
             @foreach (\App\Domain\Palmistry\PalmReadings::SECTIONS as $k => $title)
                 <div><label for="s-{{ $k }}" class="field-label">{{ $title }}</label>
                     <textarea id="s-{{ $k }}" name="sections[{{ $k }}]" rows="{{ in_array($k, ['overview', 'guidance']) ? 8 : 6 }}" maxlength="20000" class="input" @disabled($r->status === 'completed')>{{ old("sections.$k", $report[$k] ?? '') }}</textarea></div>
@@ -30,15 +30,12 @@
             @endif
         </form>
         @if (in_array($r->status, ['submitted', 'in_review']) && $aiReady && $r->left_photo)
-            <form method="POST" action="{{ route('admin.palm.ai', $r->ref) }}" class="card flex flex-wrap items-end gap-3 p-4 xl:col-start-2">
-                @csrf
-                <label class="text-sm">AI to use (must read images)
-                    <select name="provider" class="input min-h-10">
-                        <option value="">Default for palmistry{{ $aiDefault ? ' ('.($aiChoices[$aiDefault] ?? $aiDefault).')' : ' (automatic order)' }}</option>
-                        @foreach ($aiChoices as $id => $label)<option value="{{ $id }}">{{ $label }}</option>@endforeach
-                    </select></label>
-                <button class="btn-outline">{{ ($r->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI from the photos' }}</button>
-            </form>
+            <div class="xl:col-start-2">
+                <x-ai-picker form="ai-palm" :choices="$aiChoices" :default="$aiDefault" :pick="$aiPick" job="palmistry" :busy="$aiBusy">
+                    <form method="POST" id="ai-palm" action="{{ route('admin.palm.ai', $r->ref) }}" @if ($r->ai_drafted_at ?? null) onsubmit="return confirm('Replace the current text with a new AI draft?')" @endif>@csrf<button class="btn-primary min-h-10" @disabled($aiBusy)>{{ ($r->ai_drafted_at ?? null) ? 'Rewrite with AI' : 'Write with AI from the photos' }}</button></form>
+                </x-ai-picker>
+                <p class="mt-2 text-xs text-ink-600">Only AIs with a model that reads photos are listed (set “Model for photos” per provider in Admin › AI).</p>
+            </div>
         @endif
     </div>
 </x-layouts.admin>

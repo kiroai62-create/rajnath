@@ -201,8 +201,77 @@ Alpine.data('waChat', () => ({
 }));
 
 // Admin report editor: the "AI to use" menu also applies to every "Rewrite with AI" button.
+// "Which AI writes this?" (report and palm editors): copies the chosen AI and model to every other form on the
+// page that carries hidden data-ai-mirror="provider" / "model" inputs, so "Rewrite this section" uses the same AI.
 Alpine.data('aiMirror', () => ({
-    mirror(e) { document.querySelectorAll('[data-ai-mirror]').forEach((el) => { el.value = e.target.value; }); },
+    init() { this.$el.querySelectorAll('[data-ai-source]').forEach((el) => this.copy(el)); },
+    copy(el) { document.querySelectorAll('[data-ai-mirror="' + el.dataset.aiSource + '"]').forEach((m) => { m.value = el.value; }); },
+    mirror(e) { this.copy(e.target); },
+}));
+
+// Reloads the page after data-seconds (an AI draft is being written in the background).
+Alpine.data('autoRefresh', () => ({
+    init() {
+        const s = Math.max(5, Number(this.$el.dataset.seconds || 15));
+        setTimeout(() => { if (!document.querySelector('textarea:focus, input:focus')) { window.location.reload(); } }, s * 1000);
+    },
+}));
+
+// Tabs (Admin › AI): buttons [data-tab="x"] show the panel [data-panel="x"]; the open tab is kept in the address
+// (#x) so a save returns to it. Without JavaScript every panel is shown.
+Alpine.data('tabs', () => ({
+    init() {
+        const root = this.$el;
+        const tabs = [...root.querySelectorAll('[data-tab]')];
+        const panels = [...root.querySelectorAll('[data-panel]')];
+        if (!tabs.length) { return; }
+        const show = (name, focus) => {
+            if (!panels.some((p) => p.dataset.panel === name)) { name = tabs[0].dataset.tab; }
+            tabs.forEach((t) => {
+                const on = t.dataset.tab === name;
+                t.setAttribute('aria-selected', on ? 'true' : 'false');
+                t.tabIndex = on ? 0 : -1;
+                t.classList.toggle('tab-on', on);
+                if (on && focus) { t.focus(); }
+            });
+            panels.forEach((p) => { p.hidden = p.dataset.panel !== name; });
+        };
+        tabs.forEach((t, i) => {
+            t.addEventListener('click', (e) => { e.preventDefault(); show(t.dataset.tab); history.replaceState(null, '', '#' + t.dataset.tab); });
+            t.addEventListener('keydown', (e) => {
+                const step = e.key === 'ArrowRight' ? 1 : (e.key === 'ArrowLeft' ? -1 : 0);
+                if (!step) { return; }
+                e.preventDefault();
+                const next = tabs[(i + step + tabs.length) % tabs.length];
+                show(next.dataset.tab, true);
+                history.replaceState(null, '', '#' + next.dataset.tab);
+            });
+        });
+        // A field with an error opens its tab.
+        const bad = root.querySelector('[aria-invalid="true"], .field-error');
+        const hash = window.location.hash.slice(1);
+        show(bad && bad.closest('[data-panel]') ? bad.closest('[data-panel]').dataset.panel : hash);
+        window.addEventListener('hashchange', () => show(window.location.hash.slice(1)));
+    },
+}));
+
+// Model box with suggestions (Admin › AI): "List models" asks the provider which models this key can use and
+// fills the box's <datalist>.
+Alpine.data('modelList', () => ({
+    busy: false, note: '',
+    async load() {
+        const url = this.$el.dataset.url;
+        const list = document.getElementById(this.$el.dataset.list);
+        if (!url || !list) { return; }
+        this.busy = true; this.note = 'Asking the provider…';
+        try {
+            const r = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+            const j = await r.json();
+            list.replaceChildren(...(j.models || []).map((m) => { const o = document.createElement('option'); o.value = m; return o; }));
+            this.note = (j.models || []).length ? (j.models.length + ' models: start typing in the box to pick one.') : (j.message || 'This provider does not list its models.');
+        } catch (e) { this.note = 'Could not reach the provider.'; }
+        this.busy = false;
+    },
 }));
 
 // Disables the "resend code" button until the cooldown ends.

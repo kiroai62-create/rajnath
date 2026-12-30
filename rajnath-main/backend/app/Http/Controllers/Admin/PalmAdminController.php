@@ -2,12 +2,16 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Domain\Assistant\AiProviders;
 use App\Domain\Palmistry\PalmDrafter;
 use App\Domain\Palmistry\PalmReadings;
 use App\Http\Controllers\Controller;
+use App\Jobs\DraftPalmWithAi;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class PalmAdminController extends Controller
@@ -31,27 +35,46 @@ class PalmAdminController extends Controller
         $r = DB::table('palm_readings')->where('ref', $ref)->first();
         abort_unless($r, 404);
 
+        $palmAi = app(AiProviders::class)->withPurpose('palm');
+        $default = $palmAi->preferred();
+
         return view('admin.palm.show', ['r' => $r, 'report' => $r->report ? json_decode($r->report, true) : [], 'customer' => DB::table('users')->find($r->user_id),
-            'aiReady' => app(PalmDrafter::class)->available(), 'aiChoices' => app(\App\Domain\Assistant\AiProviders::class)->choices(),
-            'aiDefault' => app(\App\Domain\Assistant\AiProviders::class)->withPurpose('palm')->preferred()]);
+            'aiReady' => app(PalmDrafter::class)->available(), 'aiChoices' => $palmAi->choices(images: true),
+            'aiDefault' => $default ? $palmAi->label($default).' · '.$palmAi->visionModel($default) : null,
+            'aiPick' => session('ai_pick.palm', ['provider' => '', 'model' => '']), 'aiBusy' => Cache::get(PalmDrafter::busyKey((int) $r->id))]);
     }
 
-    /** Writes (or rewrites) the reading with the chosen AI; staff review before publishing. */
-    public function aiDraft(Request $request, string $ref, PalmDrafter $drafter): RedirectResponse
+    /**
+     * Writes (or rewrites) the reading with the chosen AI and model, in the background (photos take a while to read).
+     * The chosen AI is tried first; if it fails, the next AI that reads photos writes it. Staff review before publishing.
+     */
+    public function aiDraft(Request $request, string $ref, PalmDrafter $drafter, AiProviders $ai): RedirectResponse
     {
         $this->authorize('reports.fulfil');
+        $d = $request->validate(['provider' => ['nullable', 'string', Rule::in(array_keys($ai->providers()))], 'model' => ['nullable', 'string', 'max:100', 'regex:'.AiProviders::MODEL_PATTERN]],
+            ['model.regex' => 'The model name may contain letters, digits and @ / . _ : - only.']);
         if (! $drafter->available()) {
-            return back()->withErrors(['overview' => 'AI is not switched on (Admin › AI assistant).']);
+            return back()->withErrors(['overview' => 'AI is not switched on (Admin › AI).']);
         }
-        try {
-            $drafter->draft($this->find($ref), (string) $request->input('provider') ?: null);
-        } catch (\Throwable $e) {
-            report($e);
-
-            return back()->withErrors(['overview' => 'AI draft failed: '.mb_substr($e->getMessage(), 0, 220)]);
+        $r = $this->find($ref);
+        if (! in_array($r->status, ['submitted', 'in_review'], true) || ! $r->left_photo) {
+            return back()->withErrors(['overview' => 'This reading cannot be drafted now.']);
+        }
+        $provider = ($d['provider'] ?? '') ?: null;
+        $model = $provider ? (trim((string) ($d['model'] ?? '')) ?: null) : null;
+        session(['ai_pick.palm' => ['provider' => (string) $provider, 'model' => (string) $model]]);
+        $label = $provider ? $ai->label($provider).($model ? ' ('.$model.')' : '') : 'the default AI for palmistry';
+        Cache::put(PalmDrafter::busyKey((int) $r->id), ['by' => $label, 'at' => now()->toIso8601String()], now()->addMinutes(20));
+        DB::table('palm_readings')->where('id', $r->id)->update(['ai_error' => null]);
+        DraftPalmWithAi::dispatch((int) $r->id, $provider, $model, true);
+        $fresh = DB::table('palm_readings')->find($r->id);
+        if (! Cache::has(PalmDrafter::busyKey((int) $r->id)) && $fresh->ai_error) {
+            return back()->withErrors(['overview' => 'AI draft failed: '.mb_substr($fresh->ai_error, 0, 240)]);
         }
 
-        return back()->with('status', 'AI draft written. Please read it, correct anything, then publish.');
+        return back()->with('status', Cache::has(PalmDrafter::busyKey((int) $r->id))
+            ? "The AI is reading the photos with $label. This page refreshes by itself; if that AI fails, the next one that reads photos takes over."
+            : 'AI draft written ('.$fresh->ai_provider.'). Please read it, correct anything, then publish.');
     }
 
     public function claim(Request $request, string $ref): RedirectResponse

@@ -8,9 +8,9 @@ use App\Http\Controllers\HealthController;
 use App\Http\Controllers\LeadWebhookController;
 use App\Http\Controllers\ProviderWebhookController;
 use App\Http\Controllers\RazorpayWebhookController;
-use App\Http\Controllers\WhatsAppWebhookController;
 use App\Http\Controllers\Staff\StaffAuthController;
 use App\Http\Controllers\Web;
+use App\Http\Controllers\WhatsAppWebhookController;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Support\Facades\Route;
 
@@ -216,6 +216,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
     Route::get('calling', [Admin\CallingController::class, 'edit'])->name('calling.edit');
     Route::get('calling/google/callback', [Admin\CallingController::class, 'googleCallback'])->name('calling.google.callback');
     Route::get('assistant', [Admin\IntegrationsController::class, 'assistant'])->name('assistant.edit');
+    Route::get('assistant/models/{provider}', [Admin\IntegrationsController::class, 'aiModels'])->where('provider', '[a-z0-9_]{2,30}')->middleware('throttle:admin-ai')->name('assistant.models');
     Route::get('whatsapp', [Admin\WhatsAppController::class, 'edit'])->name('whatsapp.edit');
     Route::get('whatsapp/web/status', [Admin\WhatsAppController::class, 'webStatus'])->middleware('throttle:60,1')->name('whatsapp.web.status');
     Route::get('whatsapp/inbox', [Admin\WhatsAppController::class, 'inbox'])->name('whatsapp.inbox');
@@ -395,6 +396,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
         Route::post('push/test', [Admin\IntegrationsController::class, 'testPush'])->middleware('throttle:provider-test')->name('push.test');
         Route::put('assistant', [Admin\IntegrationsController::class, 'saveAssistant'])->name('assistant.save');
         Route::post('assistant/test', [Admin\IntegrationsController::class, 'testAssistant'])->middleware('throttle:provider-test')->name('assistant.test');
+        Route::post('assistant/test-all', [Admin\IntegrationsController::class, 'testAllAssistant'])->middleware('throttle:provider-test')->name('assistant.test-all');
         Route::post('assistant/cooldowns', [Admin\IntegrationsController::class, 'resetAiCooldowns'])->name('assistant.cooldowns');
         Route::post('assistant/custom', [Admin\IntegrationsController::class, 'addCustomProvider'])->name('assistant.custom.add');
         Route::delete('assistant/custom/{id}', [Admin\IntegrationsController::class, 'deleteCustomProvider'])->name('assistant.custom.delete');
