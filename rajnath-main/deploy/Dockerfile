@@ -8,7 +8,7 @@ RUN npm ci
 COPY backend/ ./
 RUN npm run build
 
-FROM debian:12.15-slim AS engine
+FROM debian:13.8-slim AS engine
 RUN apt-get update && apt-get install -y --no-install-recommends gcc make libc6-dev curl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY engine/ engine/
