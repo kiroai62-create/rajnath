@@ -261,8 +261,11 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
 
     Route::get('enquiries', [Admin\EnquiryController::class, 'index'])->name('enquiries.index');
     Route::get('enquiries/export', [Admin\EnquiryController::class, 'export'])->name('enquiries.export');
-    Route::get('enquiries/{enquiry}', [Admin\EnquiryController::class, 'show'])->name('enquiries.show');
-    Route::put('enquiries/{enquiry}', [Admin\EnquiryController::class, 'update'])->name('enquiries.update');
+    Route::get('enquiries/automation', [Admin\EnquiryController::class, 'settings'])->name('enquiries.settings');
+    Route::post('enquiries/import', [Admin\EnquiryController::class, 'import'])->middleware('throttle:10,1')->name('enquiries.import');
+    Route::post('enquiries/{enquiry}/automation', [Admin\EnquiryController::class, 'automation'])->middleware('throttle:60,1')->name('enquiries.automation');
+    Route::get('enquiries/{enquiry}', [Admin\EnquiryController::class, 'show'])->whereUlid('enquiry')->name('enquiries.show');
+    Route::put('enquiries/{enquiry}', [Admin\EnquiryController::class, 'update'])->whereUlid('enquiry')->name('enquiries.update');
 
     Route::controller(Admin\PujaRequestController::class)->prefix('puja-requests')->name('puja-requests.')->group(function () {
         Route::get('/', 'index')->name('index');
@@ -410,6 +413,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'staff'])->group(fun
         Route::post('whatsapp/web', [Admin\WhatsAppController::class, 'webAction'])->middleware('throttle:provider-test')->name('whatsapp.web.action');
         Route::post('whatsapp/test', [Admin\WhatsAppController::class, 'test'])->middleware('throttle:provider-test')->name('whatsapp.test');
         Route::post('whatsapp/leads', [Admin\WhatsAppController::class, 'saveLeads'])->name('whatsapp.leads');
+        Route::put('enquiries/automation', [Admin\EnquiryController::class, 'saveSettings'])->name('enquiries.settings.save');
         Route::post('practitioners/invite', [Admin\PractitionerController::class, 'invite'])->name('practitioners.invite');
         Route::post('commission/{id}/decision', [Admin\PractitionerController::class, 'decideCommission'])->whereNumber('id')->name('practitioners.commission.decide');
         Route::post('payouts/{ref}', [Admin\PractitionerController::class, 'payoutAction'])->name('payouts.action');

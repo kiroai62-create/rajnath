@@ -6,6 +6,7 @@ use App\Domain\Astro\Tools;
 use App\Domain\Payments\Checkout;
 use App\Domain\Reviews\Reviews;
 use App\Http\Controllers\Controller;
+use App\Models\Enquiry;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -45,6 +46,7 @@ class DashboardController extends Controller
             'series' => $series,
             'attention' => array_values(array_filter([
                 ['New enquiries', DB::table('enquiries')->where('status', 'new')->count(), 'admin.enquiries.index', 'bookings.view'],
+                ['Leads to call', DB::table('enquiries')->where('needs_call', true)->whereIn('status', Enquiry::OPEN)->count(), ['admin.enquiries.index', ['status' => 'to_call']], 'bookings.view'],
                 ['New puja requests', DB::table('puja_requests')->where('status', 'new')->count(), 'admin.puja-requests.index', 'bookings.view'],
                 // Each count is the list its link opens on (the default tab of that page).
                 ['Support requests open', DB::table('tickets')->where('status', 'open')->count(), 'admin.ops.tickets', 'support.view'],

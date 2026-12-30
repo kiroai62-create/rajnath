@@ -83,7 +83,7 @@
                     <h2 id="att-h" class="text-base">Needs attention</h2>
                     <ul class="mt-3 grid grid-cols-2 gap-3">
                         @foreach ($attention as [$label, $n, $route])
-                            <li><a href="{{ route($route) }}" @class(['card flex h-full flex-col justify-between p-4 no-underline transition hover:-translate-y-0.5', 'ring-2 ring-gold-500' => $n > 0])>
+                            <li><a href="{{ is_array($route) ? route(...$route) : route($route) }}" @class(['card flex h-full flex-col justify-between p-4 no-underline transition hover:-translate-y-0.5', 'ring-2 ring-gold-500' => $n > 0])>
                                 <span class="text-sm text-ink-600">{{ $label }}</span>
                                 <span @class(['mt-2 text-2xl font-semibold tabular-nums', 'text-gold-700' => $n > 0, 'text-ink-400' => $n === 0])>{{ number_format($n) }}</span>
                             </a></li>

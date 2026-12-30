@@ -2,8 +2,11 @@
 
 namespace App\Domain\WhatsApp;
 
+use App\Domain\Assistant\AiProviders;
 use App\Models\Enquiry;
 use App\Models\User;
+use App\Support\Business;
+use App\Support\Settings\SettingsRepository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -73,12 +76,13 @@ class FollowUps
 
     /**
      * A lead from Justdial, a phone call or a walk-in: greet them on WhatsApp and offer help and booking there.
-     * They gave their number to us for this enquiry, so one message is sent even without an account.
+     * They gave their number to us for this enquiry, so one message is sent even without an account (never after
+     * they sent STOP). Returns whether the greeting was sent.
      */
-    public function lead(Enquiry $e, string $sourceLabel): void
+    public function lead(Enquiry $e, string $sourceLabel): bool
     {
-        if (! $this->on()) {
-            return;
+        if (! $this->on() || DB::table('whatsapp_contacts')->where('phone_e164', $e->phone_e164)->whereNotNull('opted_out_at')->exists()) {
+            return false;
         }
         $service = $e->offering?->t('en')?->title;
         $contact = $this->inbox->contact($e->phone_e164, $e->name);
@@ -87,8 +91,45 @@ class FollowUps
             'collected' => json_encode(['name' => $e->name], JSON_UNESCAPED_UNICODE), 'updated_at' => now(),
         ]);
         $brand = config('brand')['brand.name'];
-        $this->gateway->send($e->phone_e164, "Namaste {$e->name} 🙏\nThank you for your enquiry".($sourceLabel === 'Justdial' ? ' on Justdial' : '').($service ? " about *{$service}*" : '').". This is {$brand}'s assistant."
-            ."\nTell me what you need help with — I can explain our services and prices and book a consultation or report for you right here on WhatsApp. You can also see everything at ".route('services.index'), 'system', true, 'lead_'.mb_substr(strtolower($sourceLabel), 0, 10));
+        $name = FollowUps::safeName((string) $e->name) ?: 'ji';
+        $fixed = "Namaste {$name} 🙏\nThank you for your enquiry".($sourceLabel === 'Justdial' ? ' on Justdial' : '').($service ? " about *{$service}*" : '').". This is {$brand}'s assistant."
+            ."\nTell me what you need help with — I can explain our services and prices and book a consultation or report for you right here on WhatsApp.";
+        $text = $this->aiGreeting($e, $name, $sourceLabel, $service) ?? $fixed;
+
+        return $this->gateway->send($e->phone_e164, $text."\nAll services: ".route('services.index'), 'system', true, 'lead_'.mb_substr(strtolower($sourceLabel), 0, 10));
+    }
+
+    /**
+     * First message to a new lead written by the AI for what they asked (category, city, note), in the language
+     * their note is in. Null when AI is off, slow or answers badly; the fixed greeting is sent then. The AI gets only
+     * the lead's own request (no other customer data) and may not invent prices or add links.
+     */
+    private function aiGreeting(Enquiry $e, string $name, string $sourceLabel, ?string $service): ?string
+    {
+        $ai = app(AiProviders::class)->withPurpose('whatsapp');
+        if (! (bool) app(SettingsRepository::class)->get('leads.ai_greeting', true) || ! $ai->available()) {
+            return null;
+        }
+        $b = app(Business::class);
+        $request = mb_substr(preg_replace('/^\[[^\]]+\]\s*/', '', (string) $e->message), 0, 400);
+
+        try {
+            [, , $text] = $ai->withDeadline(microtime(true) + 20)->complete([
+                ['role' => 'system', 'content' => 'You write the FIRST WhatsApp message from '.$b->name().' ('.$b->practitioner().', Vedic astrologer in Patna) to a person who just enquired on '.$sourceLabel.'. '
+                    .'Warm, respectful, 2 to 4 short lines, at most 450 characters, start with "Namaste '.$name.' 🙏". Thank them for the enquiry, show you understood what they are looking for, '
+                    .'and ask ONE simple question to move forward (for a kundli/consultation: date, time and place of birth and their main question). Say you can book it right here on WhatsApp. '
+                    .'Write in Hinglish (Roman Hindi with simple English) unless their request is in English only or in Devanagari (then use that). '
+                    .'Never mention prices, discounts, guarantees or predictions. No links, no markdown except *bold*. Reply with the message text only.'],
+                ['role' => 'user', 'content' => 'Lead: name '.$name.'; looking for: '.($service ?? 'not stated').'; their request: '.($request !== '' ? $request : 'none')],
+            ], 300, fn (string $t) => mb_strlen(trim($t)) >= 30 && mb_strlen(trim($t)) <= 700);
+        } catch (Throwable $ex) {
+            report($ex);
+
+            return null;
+        }
+        $text = trim(preg_replace('~(https?://|www\.)\S+~i', '', strip_tags((string) $text)));
+
+        return $text !== '' && preg_match('/^\s*["\']?namaste/iu', $text) ? trim($text, "\"' \n") : null;
     }
 
     /** Reminds customers whose booking is still unpaid 30–90 minutes after they started it (once per order). */

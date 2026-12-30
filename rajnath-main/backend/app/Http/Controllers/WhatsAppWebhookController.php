@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Messaging\DeliveryLog;
 use App\Domain\WhatsApp\CloudApi;
+use App\Domain\WhatsApp\LeadFollowUps;
 use App\Domain\WhatsApp\WhatsAppBot;
 use App\Domain\WhatsApp\WhatsAppConfig;
 use App\Domain\WhatsApp\WhatsAppInbox;
@@ -137,6 +138,14 @@ class WhatsAppWebhookController extends Controller
         }
         $recent = DB::table('whatsapp_messages')->where('contact_id', $contact->id)->where('direction', 'in')->where('created_at', '>=', now()->subMinutes(10))->count();
         $msgId = $this->inbox->recordInbound($provider, $contact, $id, $text);
+        if ($msgId && $e164 && ! preg_match('/^\s*(stop|unsubscribe|band karo|बंद)\s*$/iu', $text)) {
+            // A lead wrote back: reminders stop and the assistant takes over (the number came from WhatsApp itself).
+            // STOP is handled by the bot (no more messages); START lets us message them again.
+            rescue(fn () => app(LeadFollowUps::class)->onInbound($e164, $contact), null, true);
+            if (preg_match('/^\s*(start|unstop)\s*$/iu', $text)) {
+                DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['opted_out_at' => null]);
+            }
+        }
         if (! $msgId || $recent >= 30) {
             return null;
         }

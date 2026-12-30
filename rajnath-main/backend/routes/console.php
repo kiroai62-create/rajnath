@@ -15,6 +15,7 @@ use App\Domain\Practitioners\Payouts;
 use App\Domain\Practitioners\RazorpayX;
 use App\Domain\Store\Shiprocket;
 use App\Domain\WhatsApp\FollowUps;
+use App\Domain\WhatsApp\LeadFollowUps;
 use App\Http\Controllers\Admin\HealthController;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -31,6 +32,8 @@ Artisan::command('inspire', function () {
 // even if a second scheduler is ever started.
 Schedule::call(fn () => app(Reconciler::class)->run())->everyTenMinutes()->name('payments-reconcile')->withoutOverlapping(15)->onOneServer();
 Schedule::command('queue:prune-failed --hours=720')->daily();
+// Lead reminders on WhatsApp (Justdial and other leads), only between the allowed hours.
+Schedule::call(fn () => app(LeadFollowUps::class)->run())->everyTenMinutes()->name('lead-follow-ups')->withoutOverlapping(15)->onOneServer();
 // Expired app sign-ins (their push tokens go with them) and week-old sign-in codes (encrypted contact, IP).
 Schedule::command('sanctum:prune-expired --hours=24')->dailyAt('03:05');
 Schedule::call(fn () => OtpService::purgeOld())->dailyAt('03:07')->name('otp-retention');

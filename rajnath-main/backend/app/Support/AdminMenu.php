@@ -15,7 +15,7 @@ class AdminMenu
         ],
         // Everything a customer is waiting for, in the order the team works through it.
         'Daily work' => [
-            ['Enquiries', 'admin.enquiries.index', 'bookings.view', 'inbox'],
+            ['Enquiries & leads', 'admin.enquiries.index', 'bookings.view', 'inbox'],
             ['Bookings & hours', 'admin.ops.bookings', 'bookings.view', 'calendar'],
             ['Reports to write', 'admin.ops.reports', 'reports.fulfil', 'doc'],
             ['Palmistry', 'admin.palm.index', 'reports.fulfil', 'hand'],
@@ -34,6 +34,7 @@ class AdminMenu
         'AI & automation' => [
             ['AI control centre', 'admin.assistant.edit', 'assistant.knowledge', 'spark'],
             ['WhatsApp automation', 'admin.whatsapp.edit', 'providers.manage', 'chat'],
+            ['Justdial & lead follow-ups', 'admin.enquiries.settings', 'bookings.view', 'phone'],
             ['Rashifal', 'admin.rashifal.live', 'content.author', 'sun'],
             ['Languages & translation', 'admin.languages.index', 'content.publish', 'globe'],
             ['Send notifications', 'admin.broadcast.index', 'content.publish', 'bell'],

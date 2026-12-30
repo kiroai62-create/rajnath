@@ -12,6 +12,7 @@ use App\Domain\Palmistry\PalmReadings;
 use App\Domain\Puja\PujaBookings;
 use App\Domain\Reports\ReportJobs;
 use App\Domain\Store\Store;
+use App\Domain\WhatsApp\LeadFollowUps;
 use App\Models\Offering;
 use App\Models\OfferingVariant;
 use App\Models\User;
@@ -496,6 +497,7 @@ class Checkout
             app(ReportJobs::class)->onOrderPaid($order, $snap);
         }
         $this->paidNotice($order, $snap);
+        rescue(fn () => app(LeadFollowUps::class)->onOrderPaid($order), null, true);   // the lead became a booking
         $customer = DB::table('users')->where('id', $order->user_id)->value('name');
         app(StaffAlerts::class)->send('bookings.view', 'Paid: '.self::label($order->kind, $snap),
             ($customer ?: 'A customer').' paid ₹'.number_format($order->subtotal_minor / 100, 2).' for '.self::label($order->kind, $snap).' (order '.$order->ref.').'

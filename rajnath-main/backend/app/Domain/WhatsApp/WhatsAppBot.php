@@ -94,7 +94,10 @@ class WhatsAppBot
         if ($contact->user_id && $contact->phone_verified) {
             DB::table('consents')->where('user_id', $contact->user_id)->where('type', 'whatsapp_updates')->whereNull('withdrawn_at')->update(['withdrawn_at' => now()]);
         }
-        DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => null, 'updated_at' => now()]);
+        DB::table('whatsapp_contacts')->where('id', $contact->id)->update(['pending' => null, 'opted_out_at' => now(), 'updated_at' => now()]);
+        if ($contact->phone_e164) {
+            Enquiry::where('phone_e164', $contact->phone_e164)->whereNotNull('next_follow_up_at')->update(['next_follow_up_at' => null]);
+        }
 
         return 'You will not get WhatsApp updates from us any more. You can still message us here at any time. 🙏';
     }
