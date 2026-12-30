@@ -81,7 +81,9 @@ class WhatsAppWebhookController extends Controller
         }
         // The reply goes back in this response: the WhatsApp service sends it (with "typing…") at once,
         // so answers never wait for the background queue.
-        @set_time_limit(120);
+        if (! app()->runningInConsole()) {
+            @set_time_limit(120);   // web requests only: in a long-lived CLI process (tests) it would end the whole run
+        }
         try {
             $reply = app(WhatsAppBot::class)->respond($msgId);
         } catch (Throwable $e) {
