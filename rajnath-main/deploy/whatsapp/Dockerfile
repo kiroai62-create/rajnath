@@ -1,5 +1,5 @@
 # WhatsApp Web sidecar (Admin › WhatsApp automation, QR-code mode). Internal only: no ports are published.
-FROM node:22.24-alpine
+FROM node:26.15-alpine
 WORKDIR /app
 # Exact versions from package-lock.json (integrity hashes checked by npm); install scripts are not run.
 # Update: change the version in package.json, run `npm install --package-lock-only`, commit both files.
