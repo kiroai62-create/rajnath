@@ -1,7 +1,7 @@
 # Production image: PHP-FPM 8.4 + Laravel app + Swiss Ephemeris engine + built assets.
 # Build from the repository root:  docker build -f deploy/Dockerfile -t arj-app .
 # Base images are pinned to major.minor (patch updates still arrive on rebuild); bump them deliberately.
-FROM node:22.24-bookworm-slim AS assets
+FROM node:26.15-bookworm-slim AS assets
 WORKDIR /src/backend
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci
